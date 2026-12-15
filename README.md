@@ -47,6 +47,28 @@ Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary target
 
 ---
 
+## Zep + Raven Fusion & Stack Nuances
+
+### Why Fuse Zep and Raven?
+- **No Competing Cores:** Rather than merging two full editors, Hela assigns each framework a strict responsibility—**Raven** owns the native windowing, GPU rendering, and UI chrome, while **Zep** owns the headless text buffer, editing state, and modal engine.
+- **Why Zep Over Raven's Built-in Editor:** Raven includes a built-in text editor widget, but Hela intentionally replaces it with **Zep** to gain Zep's Vim/modal keybindings, split/window model, and extensible C++ buffer architecture inside Raven's richer UI shell (sidebars, tabs, command palettes, node graphs, timelines, and shaders).
+- **Single-Binary Native Architecture:** Keeping the entire core in **C11 + C++20** eliminates cross-runtime FFI/IPC overhead and keeps cursor state, undo history, and syntax tokens synchronized in one process.
+
+### Bridge (`ZepRavenBridge`) Technical Constraints
+- **Custom Rendering Surface:** Zep emits abstract draw primitives that the bridge translates into Raven's `R_WIDGET_CUSTOM` (`raven_draw.h` for rectangles, lines, text, and clipping) or `Rviewport` draw callbacks (`Rviewport_set_draw_callback`).
+- **Font Metrics & Pixel-Accurate Hit-Testing:** Zep relies on exact glyph/string width, line height, and ascent/descent queries for cursor placement, line wrapping, selection highlights, and mouse hit-testing. The bridge must query Raven's actual font/text-measurement APIs so Zep's layout matches what Raven renders pixel-for-pixel.
+- **Threading & State Synchronization:** Raven is architected as a multithreaded GUI library, whereas Zep's buffer and window state are not inherently thread-safe across arbitrary UI threads. All Zep mutations and draw/input callbacks must be serialized on a single editor/UI thread or guarded by explicit synchronization/message queues.
+- **Input, UTF-8/IME & Clipboard:** Raven's raw key events (including Vim `Esc` / `Ctrl+[` and modifier chords), UTF-8/IME character input, mouse/scroll/resize events, and OS clipboard hooks must map cleanly into Zep's input pipeline.
+
+### Supporting Stack Decisions
+- **Tree-sitter Over Regex-Only Highlighting:** Incremental C parsing feeds AST-backed syntax tokens, code folding, smart indentation, breadcrumbs, and structural text objects directly into Zep.
+- **Non-Blocking LSP I/O:** `asio` or `libuv` manages language server child processes, stdio pipes, and timers off the UI thread, paired with `nlohmann/json` (ergonomics) or `simdjson` (high-throughput parsing for large payloads).
+- **Search & Git:** `libgit2` runs in-process for gutter diffs, blame, and branch state; project-wide search pairs `efsw` (or OS-native watchers) and an in-process `fzy`-style fuzzy scorer with either `ripgrep` (`rg --json`) or worker-thread `PCRE2`/`RE2`.
+- **Terminal & Scripting Trade-offs:** `libvterm` + Windows **ConPTY** (keeping `forkpty` open for POSIX) renders inside a Raven custom widget. For extensibility, **Raven Script** (built into Raven) will be evaluated before introducing **LuaJIT + `sol2`** so we avoid redundant scripting runtimes unless needed.
+- **Diagnostics & Headless Testing:** `spdlog` provides thread-safe logging across Raven's render threads, async LSP, and watchers; `Catch2` / `doctest` enables headless testing of the bridge, LSP protocol, and buffer logic without spinning up a GUI window.
+
+---
+
 ## Planned Architecture (UML)
 
 The architecture strictly separates **Raven** (UI shell & GPU rendering), **Zep** (editing core & buffer state), the **Hela Bridge** (display adapter, font metrics, and input routing), and **Async Background Services** (Tree-sitter, LSP, Git, Search, Terminal).
