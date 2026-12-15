@@ -19,9 +19,11 @@ bool HelaApp::init() {
     Rinit(R_BACKEND_VULKAN);
 
     Rid window = Rwindow_create("Hela", 1280, 800, R_WINDOW_DEFAULT);
-    Rwindow_set_content(window, Rlabel_create("Hela - Zep + Raven Scaffold"));
+    m_bridge = std::make_unique<ZepRavenBridge>(window);
 
-    m_bridge = std::make_unique<ZepRavenBridge>();
+    Rwindow_set_content(window, m_bridge->widget());
+    Rwidget_focus(m_bridge->widget());
+
     m_initialized = true;
     return true;
 }
