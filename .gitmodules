@@ -1,0 +1,6 @@
+[submodule "third_party/zep"]
+	path = third_party/zep
+	url = https://github.com/Rezonality/zep.git
+[submodule "third_party/raven"]
+	path = third_party/raven
+	url = https://github.com/oscar-soirey/Raven.git
