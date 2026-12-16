@@ -5,6 +5,7 @@ This document tracks the phased implementation plan for **Hela**, moving from a 
 ---
 
 ## Next Release (v0.2.0)
+- **Integration expansion and bridge hardening:** incorporate additional components from Zep, Raven, and Continuity that Hela has not used yet, inspect and harden the existing Zep–Raven and Continuity bridges, and find additional uses for Continuity beyond its current notes journal role.
 - **Cinematic background:** an animated, atmospheric Helheim backdrop behind the editor workspace.
 - **Thematic installer:** a styled installer experience matching Hela's Norse-mythos identity.
 - **Auto-updater:** built-in update checks and in-app release downloads.
