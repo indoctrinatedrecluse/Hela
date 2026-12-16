@@ -246,6 +246,7 @@ add_library(hela_core STATIC
     src/terminal/terminal_widget.cpp
     src/ui/about_dialog.cpp
     src/ui/command_palette.cpp
+    src/ui/git_studio_panel.cpp
     src/ui/particle_overlay.cpp
 )
 
@@ -282,20 +283,24 @@ endif()
 # ---------------------------------------------------------------------------
 # Hela Executable
 # ---------------------------------------------------------------------------
-add_executable(hela
-    src/main.cpp
-)
+if(WIN32)
+    add_executable(hela
+        src/main.cpp
+        assets/hela.rc
+    )
+    set_target_properties(hela PROPERTIES
+        WIN32_EXECUTABLE FALSE
+    )
+else()
+    add_executable(hela
+        src/main.cpp
+    )
+endif()
 
 target_link_libraries(hela
     PRIVATE
         hela_core
 )
-
-if(WIN32)
-    set_target_properties(hela PROPERTIES
-        WIN32_EXECUTABLE FALSE
-    )
-endif()
 
 # ---------------------------------------------------------------------------
 # Hela Tests

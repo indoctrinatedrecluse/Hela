@@ -7,6 +7,7 @@
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
 #include "ui/command_palette.hpp"
+#include "ui/git_studio_panel.hpp"
 #include "ui/particle_overlay.hpp"
 
 #include <Raven.h>
@@ -40,6 +41,7 @@ bool HelaApp::init() {
 
     m_window = Rwindow_create(
         "HELA — Ruler of Helheim", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
+    Rwindow_set_icon(m_window, nullptr, 0, 0);
 
     // Root overlay: layer 0 = IDE shell, layer 1 = ambient Helheim particle canvas
     Rid rootOverlay = Rwidget_create(R_WIDGET_OVERLAY);
@@ -55,15 +57,18 @@ bool HelaApp::init() {
     Rslot_set_fill(mainSplitter, 1.0f);
     Rwidget_add_child(rootVBox, mainSplitter);
 
-    // Left pane: Yggdrasil File Explorer + native folder button
-    m_explorerPane = Rwidget_create(R_WIDGET_VBOX);
-    Rpanel_set_spacing(m_explorerPane, 6.0f);
-    Rwidget_set_size(m_explorerPane, 260.0f, -1.0f);
+    // Left pane: Tabbed Yggdrasil File Explorer + Helheim Git Studio
+    m_explorerPane = Rwidget_create(R_WIDGET_TAB_VIEW);
+    Rwidget_set_size(m_explorerPane, 290.0f, -1.0f);
     Rwidget_add_child(mainSplitter, m_explorerPane);
+
+    Rid explorerTab = Rwidget_create(R_WIDGET_VBOX);
+    Rpanel_set_spacing(explorerTab, 6.0f);
+    Rtab_view_add_tab(m_explorerPane, "Explorer", explorerTab);
 
     Rid explorerHeader = Rwidget_create(R_WIDGET_HBOX);
     Rpanel_set_spacing(explorerHeader, 6.0f);
-    Rwidget_add_child(m_explorerPane, explorerHeader);
+    Rwidget_add_child(explorerTab, explorerHeader);
 
     Rid explorerTitle = Rlabel_create("Yggdrasil Explorer");
     Rslot_set_fill(explorerTitle, 1.0f);
@@ -88,7 +93,17 @@ bool HelaApp::init() {
             app->updateStatusBar();
         }
     }, this);
-    Rwidget_add_child(m_explorerPane, m_fileBrowser);
+    Rwidget_add_child(explorerTab, m_fileBrowser);
+
+    m_gitStudio = std::make_unique<ui::GitStudioPanel>(
+        m_git,
+        [this](const std::filesystem::path& path) {
+            m_bridge->openFile(path);
+            updateStatusBar();
+        },
+        [this]() { updateStatusBar(); });
+    m_gitStudio->setWorkspace(m_workspaceDir);
+    Rtab_view_add_tab(m_explorerPane, "Git Studio", m_gitStudio->widget());
 
     // Right vertical splitter: [Zep Editor Canvas] / [ConPTY Terminal]
     Rid rightSplitter = Rwidget_create(R_WIDGET_SPLITTER);
@@ -396,6 +411,9 @@ void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
     if (m_fileBrowser != R_INVALID_ID) {
         Rfile_browser_set_directory(m_fileBrowser, m_workspaceDir.string().c_str());
     }
+    if (m_gitStudio) {
+        m_gitStudio->setWorkspace(m_workspaceDir);
+    }
     updateStatusBar();
 }
 
@@ -464,6 +482,7 @@ void HelaApp::shutdown() {
         m_terminal->stop();
     }
     m_palette.reset();
+    m_gitStudio.reset();
     m_ravenScript.reset();
     m_lua.reset();
     m_particles.reset();

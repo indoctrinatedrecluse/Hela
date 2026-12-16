@@ -135,6 +135,10 @@ TEST_CASE("GitService discovers branch, status, and blame on Hela repo", "[git]"
         1);
     REQUIRE(blame.has_value());
     REQUIRE_FALSE(blame->commitShort.empty());
+
+    const auto commits = git.recentCommits(repoRoot, 5);
+    REQUIRE_FALSE(commits.empty());
+    REQUIRE_FALSE(commits.front().shortOid.empty());
 }
 
 TEST_CASE("WorkspaceIndex and ProjectSearch index and search workspace files", "[search]") {

@@ -24,6 +24,7 @@ class RavenScriptHost;
 }
 namespace ui {
 class CommandPalette;
+class GitStudioPanel;
 class ParticleOverlay;
 }
 
@@ -85,6 +86,7 @@ private:
     std::unique_ptr<script::RavenScriptHost> m_ravenScript;
     std::unique_ptr<ui::ParticleOverlay> m_particles;
     std::unique_ptr<ui::CommandPalette> m_palette;
+    std::unique_ptr<ui::GitStudioPanel> m_gitStudio;
 };
 
 } // namespace hela
