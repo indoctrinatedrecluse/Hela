@@ -230,19 +230,24 @@ private:
 
 ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
     : m_window(window)
+    , m_vimMode(config.vimMode)
     , m_display(new ZepDisplayRaven(config.fontSize))
     , m_editor(std::make_unique<Zep::ZepEditor>(
           m_display, std::filesystem::current_path(),
           Zep::ZepEditorFlags::DisableThreads)) {
     m_editor->RegisterCallback(this);
-    m_editor->SetGlobalMode(config.vimMode ? Zep::ZepMode_Vim::StaticName()
-                                           : Zep::ZepMode_Standard::StaticName());
+    m_editor->SetGlobalMode(m_vimMode ? Zep::ZepMode_Vim::StaticName()
+                                      : Zep::ZepMode_Standard::StaticName());
 
     m_editor->InitWithText(
-        "welcome.md",
-        "# Hela (Zep + Raven POC)\n\n"
-        "Modal Vim editing powered by Zep, rendered in Raven.\n"
-        "Press `i` to insert, `Esc` for Normal mode, `:q` to quit.\n");
+        "Helheim.md",
+        "# HELA — Ruler of Helheim\n\n"
+        "Welcome to Hela, forged from Zep (C++20) and Raven (C11 / Vulkan).\n\n"
+        "- Press `Ctrl+Shift+P` for the Gjallarhorn Command Palette\n"
+        "- Press `Ctrl+O` to open a file, `Ctrl+S` to save\n"
+        "- Press `Ctrl+B` to toggle Yggdrasil File Explorer\n"
+        "- Press `Ctrl+`` to toggle the Helheim ConPTY Terminal\n"
+        "- Vim mode is active by default (`i` to insert, `Esc` for Normal, `:q` to exit)\n");
 
     m_widget = Rwidget_create(R_WIDGET_CUSTOM);
     Rwidget_set_focusable(m_widget, R_TRUE);
@@ -255,6 +260,101 @@ ZepRavenBridge::~ZepRavenBridge() {
     if (m_editor) {
         m_editor->UnRegisterCallback(this);
     }
+}
+
+bool ZepRavenBridge::openFile(const std::filesystem::path& path) {
+    if (path.empty() || std::filesystem::is_directory(path)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_editor) {
+            return false;
+        }
+        Zep::ZepBuffer* buf = m_editor->GetFileBuffer(path);
+        if (!buf) {
+            return false;
+        }
+        m_editor->EnsureWindow(*buf);
+        m_editor->RequestRefresh();
+    }
+    Rwidget_focus(m_widget);
+    Rwidget_invalidate(m_widget);
+    return true;
+}
+
+bool ZepRavenBridge::saveCurrentFile() {
+    bool saved = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_editor) {
+            if (auto* buf = m_editor->GetActiveBuffer()) {
+                if (!buf->GetFilePath().empty()) {
+                    m_editor->SaveBuffer(*buf);
+                    saved = true;
+                }
+            }
+        }
+    }
+    if (saved) {
+        Rwidget_invalidate(m_widget);
+    }
+    return saved;
+}
+
+bool ZepRavenBridge::saveCurrentFileAs(const std::filesystem::path& path) {
+    if (path.empty()) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_editor) {
+            return false;
+        }
+        if (auto* buf = m_editor->GetActiveBuffer()) {
+            m_editor->SaveBufferAs(*buf, path);
+            m_editor->RequestRefresh();
+        }
+    }
+    Rwidget_invalidate(m_widget);
+    return true;
+}
+
+void ZepRavenBridge::toggleMode() {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_vimMode = !m_vimMode;
+        if (m_editor) {
+            m_editor->SetGlobalMode(m_vimMode ? Zep::ZepMode_Vim::StaticName()
+                                              : Zep::ZepMode_Standard::StaticName());
+            m_editor->RequestRefresh();
+        }
+    }
+    Rwidget_invalidate(m_widget);
+}
+
+std::string ZepRavenBridge::activeBufferSummary() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string name = "[No Buffer]";
+    if (m_editor) {
+        if (auto* buf = m_editor->GetActiveBuffer()) {
+            name = buf->GetName();
+            if (buf->HasFileFlags(Zep::FileFlags::Dirty)) {
+                name += " *";
+            }
+        }
+    }
+    return name + (m_vimMode ? "  |  VIM" : "  |  STANDARD");
+}
+
+std::filesystem::path ZepRavenBridge::activeFilePath() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_editor) {
+        if (auto* buf = m_editor->GetActiveBuffer()) {
+            return buf->GetFilePath();
+        }
+    }
+    return {};
 }
 
 void ZepRavenBridge::tick() {

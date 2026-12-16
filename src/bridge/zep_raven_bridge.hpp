@@ -5,15 +5,17 @@
 #include <Raven.h>
 #include <zep/editor.h>
 
+#include <filesystem>
 #include <memory>
 #include <mutex>
+#include <string>
 
 namespace hela {
 
 class ZepDisplayRaven;
 
 /// Adapter bridging Zep's headless editor core with Raven's custom widget drawing,
-/// font metrics, input routing, focus/refresh lifecycle, and clipboard.
+/// font metrics, input routing, focus/refresh lifecycle, file I/O, and clipboard.
 class ZepRavenBridge : public Zep::IZepComponent {
 public:
     ZepRavenBridge(Rid window, const HelaConfig& config);
@@ -27,6 +29,22 @@ public:
 
     /// Access the underlying Zep editor instance.
     Zep::ZepEditor& editor() { return *m_editor; }
+
+    /// Open a file into Zep and focus it.
+    bool openFile(const std::filesystem::path& path);
+
+    /// Save the active buffer (returns false if no path is associated yet).
+    bool saveCurrentFile();
+
+    /// Save the active buffer to `path`.
+    bool saveCurrentFileAs(const std::filesystem::path& path);
+
+    /// Toggle between Vim and Standard editing modes.
+    void toggleMode();
+
+    /// Returns a human-readable summary of active file & mode for the status bar.
+    std::string activeBufferSummary();
+    std::filesystem::path activeFilePath();
 
     /// Polls Zep for cursor blink / pending refresh and invalidates the Raven widget when needed.
     void tick();
@@ -46,6 +64,7 @@ private:
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
     bool m_focused = true;
+    bool m_vimMode = true;
     std::mutex m_mutex;
     // Owned by ZepEditor (ZepEditor::~ZepEditor() deletes m_pDisplay).
     ZepDisplayRaven* m_display = nullptr;

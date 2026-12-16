@@ -179,6 +179,10 @@ add_library(hela_core STATIC
     src/lsp/lsp_transport.cpp
     src/search/fuzzy_matcher.cpp
     src/syntax/tree_sitter_session.cpp
+    src/terminal/terminal_widget.cpp
+    src/ui/about_dialog.cpp
+    src/ui/command_palette.cpp
+    src/ui/particle_overlay.cpp
 )
 
 target_include_directories(hela_core

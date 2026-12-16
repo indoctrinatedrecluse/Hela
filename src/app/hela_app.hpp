@@ -1,14 +1,27 @@
 #pragma once
 
 #include "core/config.hpp"
+#include "git/git_service.hpp"
 
+#include <Raven.h>
+
+#include <filesystem>
 #include <memory>
 
 namespace hela {
 
 class ZepRavenBridge;
 
-/// Top-level application shell owning the Raven window lifecycle, config, and Zep bridge.
+namespace terminal {
+class TerminalWidget;
+}
+namespace ui {
+class CommandPalette;
+class ParticleOverlay;
+}
+
+/// Top-level application shell owning the Raven window lifecycle, file explorer,
+/// resizable panes, ConPTY terminal, particle overlay, command palette, and Zep bridge.
 class HelaApp {
 public:
     HelaApp();
@@ -17,19 +30,48 @@ public:
     HelaApp(const HelaApp&) = delete;
     HelaApp& operator=(const HelaApp&) = delete;
 
-    /// Initialize logger, load config, start Raven backend, and mount the Zep bridge.
+    /// Initialize logger, load config, start Raven backend, and build the IDE layout.
     bool init();
 
     /// Run the main Raven frame/event loop until the window closes.
     int run();
 
-    /// Tear down Zep bridge and shut down Raven cleanly.
+    /// Tear down subsystems and shut down Raven cleanly.
     void shutdown();
 
 private:
+    void buildMenuBar(Rid rootVBox);
+    void openFileDialog();
+    void openFolderDialog();
+    void saveFile();
+    void saveFileAsDialog();
+    void toggleExplorer();
+    void toggleTerminal();
+    void toggleParticles();
+    void toggleEditorMode();
+    void openCommandPalette();
+    void openAbout();
+    void setWorkspaceDirectory(const std::filesystem::path& dir);
+    void updateStatusBar();
+
     bool m_initialized = false;
+    bool m_explorerVisible = true;
+    bool m_terminalVisible = true;
+
     HelaConfig m_config;
+    std::filesystem::path m_workspaceDir;
+    git::GitService m_git;
+
+    Rid m_window = R_INVALID_ID;
+    Rid m_explorerPane = R_INVALID_ID;
+    Rid m_fileBrowser = R_INVALID_ID;
+    Rid m_terminalPane = R_INVALID_ID;
+    Rid m_statusLabel = R_INVALID_ID;
+
     std::unique_ptr<ZepRavenBridge> m_bridge;
+    std::unique_ptr<terminal::TerminalWidget> m_terminal;
+    std::unique_ptr<ui::ParticleOverlay> m_particles;
+    std::unique_ptr<ui::CommandPalette> m_palette;
 };
 
 } // namespace hela

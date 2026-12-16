@@ -1,10 +1,15 @@
 #include "app/hela_app.hpp"
 #include "bridge/zep_raven_bridge.hpp"
 #include "core/logger.hpp"
+#include "terminal/terminal_widget.hpp"
+#include "ui/about_dialog.hpp"
+#include "ui/command_palette.hpp"
+#include "ui/particle_overlay.hpp"
 
 #include <Raven.h>
 
 #include <filesystem>
+#include <vector>
 
 namespace hela {
 
@@ -20,22 +25,348 @@ bool HelaApp::init() {
     }
 
     initLogger();
-    m_config = HelaConfig::loadFromFile(std::filesystem::current_path() / "hela.toml");
+    m_workspaceDir = std::filesystem::current_path();
+    m_config = HelaConfig::loadFromFile(m_workspaceDir / "hela.toml");
     logger()->info("Starting Hela ({}x{}, fontSize={}, vimMode={}, theme={})",
                    m_config.windowWidth, m_config.windowHeight,
                    m_config.fontSize, m_config.vimMode, m_config.theme);
 
     Rinit(R_BACKEND_VULKAN);
 
-    Rid window = Rwindow_create(
-        "Hela", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
-    m_bridge = std::make_unique<ZepRavenBridge>(window, m_config);
+    m_window = Rwindow_create(
+        "HELA — Ruler of Helheim", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
 
-    Rwindow_set_content(window, m_bridge->widget());
+    // Root overlay: layer 0 = IDE shell, layer 1 = ambient Helheim particle canvas
+    Rid rootOverlay = Rwidget_create(R_WIDGET_OVERLAY);
+    Rid rootVBox = Rwidget_create(R_WIDGET_VBOX);
+    Rwidget_add_child(rootOverlay, rootVBox);
+
+    buildMenuBar(rootVBox);
+
+    // Outer horizontal splitter: [Left File Explorer] | [Center Editor + Bottom Terminal]
+    Rid mainSplitter = Rwidget_create(R_WIDGET_SPLITTER);
+    Rsplitter_set_orientation(mainSplitter, R_HORIZONTAL);
+    Rsplitter_set_min_pane_size(mainSplitter, 180.0f);
+    Rslot_set_fill(mainSplitter, 1.0f);
+    Rwidget_add_child(rootVBox, mainSplitter);
+
+    // Left pane: Yggdrasil File Explorer + native folder button
+    m_explorerPane = Rwidget_create(R_WIDGET_VBOX);
+    Rpanel_set_spacing(m_explorerPane, 6.0f);
+    Rwidget_set_size(m_explorerPane, 260.0f, -1.0f);
+    Rwidget_add_child(mainSplitter, m_explorerPane);
+
+    Rid explorerHeader = Rwidget_create(R_WIDGET_HBOX);
+    Rpanel_set_spacing(explorerHeader, 6.0f);
+    Rwidget_add_child(m_explorerPane, explorerHeader);
+
+    Rid explorerTitle = Rlabel_create("Yggdrasil Explorer");
+    Rslot_set_fill(explorerTitle, 1.0f);
+    Rwidget_add_child(explorerHeader, explorerTitle);
+
+    Rid folderBtn = Rbutton_create("Folder...");
+    Rbutton_set_clicked_callback(folderBtn, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openFolderDialog();
+    }, this);
+    Rwidget_add_child(explorerHeader, folderBtn);
+
+    m_fileBrowser = Rfile_browser_create();
+    Rfile_browser_set_mode(m_fileBrowser, R_FILE_BROWSER_OPEN);
+    Rfile_browser_set_controls_visible(m_fileBrowser, R_FALSE);
+    Rfile_browser_set_places_visible(m_fileBrowser, R_FALSE);
+    Rfile_browser_set_directory(m_fileBrowser, m_workspaceDir.string().c_str());
+    Rslot_set_fill(m_fileBrowser, 1.0f);
+    Rfile_browser_set_accepted_callback(m_fileBrowser, [](Rid, const char* path, void* ud) {
+        if (path) {
+            auto* app = static_cast<HelaApp*>(ud);
+            app->m_bridge->openFile(path);
+            app->updateStatusBar();
+        }
+    }, this);
+    Rwidget_add_child(m_explorerPane, m_fileBrowser);
+
+    // Right vertical splitter: [Zep Editor Canvas] / [ConPTY Terminal]
+    Rid rightSplitter = Rwidget_create(R_WIDGET_SPLITTER);
+    Rsplitter_set_orientation(rightSplitter, R_VERTICAL);
+    Rsplitter_set_min_pane_size(rightSplitter, 120.0f);
+    Rslot_set_fill(rightSplitter, 1.0f);
+    Rwidget_add_child(mainSplitter, rightSplitter);
+
+    m_bridge = std::make_unique<ZepRavenBridge>(m_window, m_config);
+    Rslot_set_fill(m_bridge->widget(), 1.0f);
+    Rwidget_add_child(rightSplitter, m_bridge->widget());
+
+    m_terminalPane = Rwidget_create(R_WIDGET_VBOX);
+    Rwidget_set_size(m_terminalPane, -1.0f, 220.0f);
+    Rwidget_add_child(rightSplitter, m_terminalPane);
+
+    Rid termHeader = Rwidget_create(R_WIDGET_HBOX);
+    Rpanel_set_spacing(termHeader, 8.0f);
+    Rwidget_add_child(m_terminalPane, termHeader);
+    Rid termTitle = Rlabel_create("Helheim Terminal (ConPTY)");
+    Rslot_set_fill(termTitle, 1.0f);
+    Rwidget_add_child(termHeader, termTitle);
+
+    m_terminal = std::make_unique<terminal::TerminalWidget>();
+    Rslot_set_fill(m_terminal->widget(), 1.0f);
+    Rwidget_add_child(m_terminalPane, m_terminal->widget());
+    m_terminal->start(m_workspaceDir.string());
+
+    // Bottom status bar
+    Rid statusBar = Rwidget_create(R_WIDGET_BORDER);
+    Rborder_set_background(statusBar, 0.06f, 0.08f, 0.11f, 1.0f);
+    Rborder_set_padding(statusBar, 10.0f, 4.0f, 10.0f, 4.0f);
+    Rwidget_add_child(rootVBox, statusBar);
+
+    m_statusLabel = Rlabel_create("Helheim Ready");
+    Rwidget_add_child(statusBar, m_statusLabel);
+
+    // Ambient particle overlay across the entire app canvas
+    m_particles = std::make_unique<ui::ParticleOverlay>();
+    Rwidget_add_child(rootOverlay, m_particles->widget());
+
+    m_palette = std::make_unique<ui::CommandPalette>(m_window);
+
+    Rwindow_set_content(m_window, rootOverlay);
     Rwidget_focus(m_bridge->widget());
+    updateStatusBar();
 
     m_initialized = true;
     return true;
+}
+
+void HelaApp::buildMenuBar(Rid rootVBox) {
+    Rid menuBar = Rwidget_create(R_WIDGET_MENU_BAR);
+    Rmenu_bar_set_native(menuBar, R_FALSE);
+    Rwidget_add_child(rootVBox, menuBar);
+
+    // File menu
+    Rid fileMenu = Rmenu_add_menu(menuBar, "File");
+    Rid openItem = Rmenu_add_item(fileMenu, "Open File...");
+    Rmenu_item_set_shortcut(openItem, R_KEY_O, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(openItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openFileDialog();
+    }, this);
+
+    Rid openFolderItem = Rmenu_add_item(fileMenu, "Open Folder...");
+    Rmenu_item_set_shortcut(openFolderItem, R_KEY_O, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(openFolderItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openFolderDialog();
+    }, this);
+
+    Rmenu_add_separator(fileMenu);
+
+    Rid saveItem = Rmenu_add_item(fileMenu, "Save");
+    Rmenu_item_set_shortcut(saveItem, R_KEY_S, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(saveItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->saveFile();
+    }, this);
+
+    Rid saveAsItem = Rmenu_add_item(fileMenu, "Save As...");
+    Rmenu_item_set_shortcut(saveAsItem, R_KEY_S, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(saveAsItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->saveFileAsDialog();
+    }, this);
+
+    Rmenu_add_separator(fileMenu);
+
+    Rid exitItem = Rmenu_add_item(fileMenu, "Exit");
+    Rmenu_item_set_clicked_callback(exitItem, [](Rid, void* ud) {
+        auto* app = static_cast<HelaApp*>(ud);
+        if (app->m_window != R_INVALID_ID) {
+            Rwindow_close(app->m_window);
+        }
+    }, this);
+
+    // View menu
+    Rid viewMenu = Rmenu_add_menu(menuBar, "View");
+    Rid paletteItem = Rmenu_add_item(viewMenu, "Command Palette...");
+    Rmenu_item_set_shortcut(paletteItem, R_KEY_P, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(paletteItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openCommandPalette();
+    }, this);
+
+    Rid quickOpenItem = Rmenu_add_item(viewMenu, "Quick Open File...");
+    Rmenu_item_set_shortcut(quickOpenItem, R_KEY_P, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(quickOpenItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openCommandPalette();
+    }, this);
+
+    Rmenu_add_separator(viewMenu);
+
+    Rid explorerItem = Rmenu_add_item(viewMenu, "Toggle File Explorer");
+    Rmenu_item_set_shortcut(explorerItem, R_KEY_B, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(explorerItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->toggleExplorer();
+    }, this);
+
+    Rid terminalItem = Rmenu_add_item(viewMenu, "Toggle Terminal");
+    Rmenu_item_set_shortcut(terminalItem, R_KEY_GRAVE, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(terminalItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->toggleTerminal();
+    }, this);
+
+    Rid particlesItem = Rmenu_add_item(viewMenu, "Toggle Helheim Particles");
+    Rmenu_item_set_clicked_callback(particlesItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->toggleParticles();
+    }, this);
+
+    // Editor menu
+    Rid editorMenu = Rmenu_add_menu(menuBar, "Editor");
+    Rid modeItem = Rmenu_add_item(editorMenu, "Toggle Vim / Standard Mode");
+    Rmenu_item_set_clicked_callback(modeItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->toggleEditorMode();
+    }, this);
+
+    // Help menu
+    Rid helpMenu = Rmenu_add_menu(menuBar, "Help");
+    Rid aboutItem = Rmenu_add_item(helpMenu, "About Hela");
+    Rmenu_item_set_clicked_callback(aboutItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openAbout();
+    }, this);
+}
+
+void HelaApp::openFileDialog() {
+    RFileDialogDesc desc{};
+    desc.parent = m_window;
+    desc.title = "Open File in Hela";
+    const std::string dirStr = m_workspaceDir.string();
+    desc.directory = dirStr.c_str();
+    if (const char* path = Rfile_dialog_open(&desc)) {
+        m_bridge->openFile(path);
+        updateStatusBar();
+    }
+}
+
+void HelaApp::openFolderDialog() {
+    RFileDialogDesc desc{};
+    desc.parent = m_window;
+    desc.title = "Open Workspace Folder";
+    const std::string dirStr = m_workspaceDir.string();
+    desc.directory = dirStr.c_str();
+    if (const char* path = Rfile_dialog_select_folder(&desc)) {
+        setWorkspaceDirectory(path);
+    }
+}
+
+void HelaApp::saveFile() {
+    if (!m_bridge->saveCurrentFile()) {
+        saveFileAsDialog();
+    } else {
+        updateStatusBar();
+    }
+}
+
+void HelaApp::saveFileAsDialog() {
+    RFileDialogDesc desc{};
+    desc.parent = m_window;
+    desc.title = "Save File As";
+    const std::string dirStr = m_workspaceDir.string();
+    desc.directory = dirStr.c_str();
+    if (const char* path = Rfile_dialog_save(&desc)) {
+        m_bridge->saveCurrentFileAs(path);
+        Rfile_browser_refresh(m_fileBrowser);
+        updateStatusBar();
+    }
+}
+
+void HelaApp::toggleExplorer() {
+    m_explorerVisible = !m_explorerVisible;
+    Rwidget_set_visibility(m_explorerPane, m_explorerVisible ? R_VISIBLE : R_COLLAPSED);
+}
+
+void HelaApp::toggleTerminal() {
+    m_terminalVisible = !m_terminalVisible;
+    Rwidget_set_visibility(m_terminalPane, m_terminalVisible ? R_VISIBLE : R_COLLAPSED);
+    if (m_terminalVisible && m_terminal) {
+        Rwidget_focus(m_terminal->widget());
+    } else if (m_bridge) {
+        Rwidget_focus(m_bridge->widget());
+    }
+}
+
+void HelaApp::toggleParticles() {
+    if (m_particles) {
+        m_particles->setEnabled(!m_particles->isEnabled());
+    }
+}
+
+void HelaApp::toggleEditorMode() {
+    if (m_bridge) {
+        m_bridge->toggleMode();
+        updateStatusBar();
+    }
+}
+
+void HelaApp::openCommandPalette() {
+    if (!m_palette) {
+        return;
+    }
+
+    std::vector<ui::PaletteEntry> entries;
+    entries.push_back({"Open File...", "File", "Ctrl+O", [this]() { openFileDialog(); }});
+    entries.push_back({"Open Folder...", "File", "Ctrl+Shift+O", [this]() { openFolderDialog(); }});
+    entries.push_back({"Save", "File", "Ctrl+S", [this]() { saveFile(); }});
+    entries.push_back({"Save As...", "File", "Ctrl+Shift+S", [this]() { saveFileAsDialog(); }});
+    entries.push_back({"Toggle File Explorer", "View", "Ctrl+B", [this]() { toggleExplorer(); }});
+    entries.push_back({"Toggle Terminal", "View", "Ctrl+`", [this]() { toggleTerminal(); }});
+    entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
+    entries.push_back({"Toggle Vim / Standard Mode", "Editor", "Switch keymap", [this]() { toggleEditorMode(); }});
+    entries.push_back({"About Hela", "Help", "Author, Links & MPL-2.0", [this]() { openAbout(); }});
+
+    // Index workspace files (shallow/bounded) for dynamic quick-open
+    std::error_code ec;
+    size_t indexed = 0;
+    for (auto it = std::filesystem::recursive_directory_iterator(
+             m_workspaceDir, std::filesystem::directory_options::skip_permission_denied, ec);
+         it != std::filesystem::recursive_directory_iterator() && indexed < 250;
+         it.increment(ec)) {
+        const auto& p = it->path();
+        const std::string name = p.filename().string();
+        if (it->is_directory(ec)) {
+            if (name == ".git" || name == "build" || name == "third_party") {
+                it.disable_recursion_pending();
+            }
+            continue;
+        }
+        if (it->is_regular_file(ec)) {
+            const auto rel = std::filesystem::relative(p, m_workspaceDir, ec).string();
+            entries.push_back({name, "File", rel, [this, p]() {
+                m_bridge->openFile(p);
+                updateStatusBar();
+            }});
+            ++indexed;
+        }
+    }
+
+    m_palette->open(std::move(entries));
+}
+
+void HelaApp::openAbout() {
+    ui::showAboutDialog(m_window);
+}
+
+void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
+    if (dir.empty() || !std::filesystem::is_directory(dir)) {
+        return;
+    }
+    m_workspaceDir = dir;
+    if (m_fileBrowser != R_INVALID_ID) {
+        Rfile_browser_set_directory(m_fileBrowser, m_workspaceDir.string().c_str());
+    }
+    updateStatusBar();
+}
+
+void HelaApp::updateStatusBar() {
+    if (m_statusLabel == R_INVALID_ID || !m_bridge) {
+        return;
+    }
+    std::string status = m_bridge->activeBufferSummary();
+    if (auto branch = m_git.currentBranch(m_workspaceDir)) {
+        status += "  |  git:" + *branch;
+    }
+    status += "  |  " + m_workspaceDir.filename().string();
+    Rlabel_set_text(m_statusLabel, status.c_str());
 }
 
 int HelaApp::run() {
@@ -43,9 +374,15 @@ int HelaApp::run() {
         return 1;
     }
 
-    while (Rwait_frame(0.05)) {
+    while (Rwait_frame(0.03)) {
         if (m_bridge) {
             m_bridge->tick();
+        }
+        if (m_terminal && m_terminal->consumeDirty()) {
+            Rwidget_invalidate(m_terminal->widget());
+        }
+        if (m_particles) {
+            m_particles->tick();
         }
     }
 
@@ -57,6 +394,12 @@ void HelaApp::shutdown() {
         return;
     }
 
+    if (m_terminal) {
+        m_terminal->stop();
+    }
+    m_palette.reset();
+    m_particles.reset();
+    m_terminal.reset();
     m_bridge.reset();
     Rshutdown();
     m_initialized = false;
