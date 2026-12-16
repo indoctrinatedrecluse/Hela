@@ -11,13 +11,15 @@ namespace hela::ext {
 
 /// One compiler/toolchain discovered on this machine.
 struct CompilerInfo {
-    std::string id;                    // stable id: "cl", "clang", "gcc", "rustc", ...
+    std::string id;                    // stable id: "cl", "clang", "gcc", "rustc", "clangd", ...
     std::string name;                  // human-readable: "Clang (clang++)"
     std::string language;              // primary language id: "cpp", "rust", ...
-    std::vector<std::string> languages; // every language id this compiler can build
+    std::vector<std::string> languages; // every language id this tool serves
     std::string executable;            // absolute path when available
     std::string version;               // parsed version (may be empty when probing failed)
     std::string source;                // "PATH", "Visual Studio", "install locations", "not found"
+    std::string kind = "compiler";     // compiler | runtime | sdk | lsp | linter | formatter | build | tool
+    std::vector<std::string> args;     // launch arguments (e.g. LSP servers: {"--stdio"})
     bool available = false;
 };
 

@@ -1,5 +1,6 @@
 #include "ui/command_palette.hpp"
 #include "search/fuzzy_matcher.hpp"
+#include "ui/ui_utils.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -13,6 +14,17 @@ void onPaletteRowClicked(Rid /*button*/, void* userData) {
     if (fn && *fn) {
         (*fn)();
     }
+}
+
+Rgb categoryColor(const std::string& category) {
+    if (category == "File") return palette::kFrost;
+    if (category == "View") return palette::kGold;
+    if (category == "Editor") return palette::kViolet;
+    if (category == "Extensions") return palette::kSuccess;
+    if (category == "Help") return palette::kWarning;
+    if (category == "Notes") return palette::kFrostDim;
+    if (category == "Lua") return palette::kEmber;
+    return palette::kTextMuted;
 }
 
 } // namespace
@@ -29,11 +41,13 @@ void CommandPalette::open(std::vector<PaletteEntry> entries) {
     m_open = true;
 
     Rid border = Rwidget_create(R_WIDGET_BORDER);
-    Rborder_set_background(border, 0.08f, 0.10f, 0.14f, 0.98f);
-    Rborder_set_outline(border, 1.0f, 0.30f, 0.60f, 0.78f, 0.70f);
-    Rborder_set_corner_radius(border, 8.0f, 8.0f, 8.0f, 8.0f);
+    Rborder_set_background(border, palette::kPanel.r, palette::kPanel.g, palette::kPanel.b, 0.99f);
+    Rborder_set_outline(border, 1.0f, palette::kGold.r, palette::kGold.g, palette::kGold.b, 0.65f);
+    Rborder_set_corner_radius(border, 12.0f, 12.0f, 12.0f, 12.0f);
     Rborder_set_padding(border, 16.0f, 16.0f, 16.0f, 16.0f);
-    Rwidget_set_size(border, 620.0f, 440.0f);
+    Rborder_set_shadow(border, 24.0f, 0.0f, 8.0f);
+    Rwidget_set_size(border, 660.0f, 480.0f);
+    Rwidget_set_clipping(border, R_TRUE);
 
     Rid vbox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(vbox, 10.0f);
@@ -43,11 +57,17 @@ void CommandPalette::open(std::vector<PaletteEntry> entries) {
     Rpanel_set_spacing(headerRow, 8.0f);
     Rwidget_add_child(vbox, headerRow);
 
-    Rid title = Rlabel_create("Gjallarhorn Command Palette");
+    Rid icon = makeIcon("search", 18.0f);
+    Rslot_set_valign(icon, R_VALIGN_CENTER);
+    Rwidget_add_child(headerRow, icon);
+
+    Rid title = makeMarkdownLabel("**Gjallarhorn**  Command Palette");
     Rslot_set_fill(title, 1.0f);
+    Rslot_set_valign(title, R_VALIGN_CENTER);
     Rwidget_add_child(headerRow, title);
 
-    Rid closeBtn = Rbutton_create("Esc");
+    Rid closeBtn = makeIconButton("close", "Esc");
+    Rbutton_set_style(closeBtn, R_BUTTON_FLAT);
     Rbutton_set_clicked_callback(closeBtn, &CommandPalette::onCloseClicked, this);
     Rwidget_add_child(headerRow, closeBtn);
 
@@ -57,13 +77,21 @@ void CommandPalette::open(std::vector<PaletteEntry> entries) {
     Rtext_input_set_committed_callback(m_input, &CommandPalette::onQueryCommitted, this);
     Rwidget_add_child(vbox, m_input);
 
+    m_countLabel = makeStyledLabel("", "dim");
+    Rwidget_add_child(vbox, m_countLabel);
+
     Rid scroll = Rwidget_create(R_WIDGET_SCROLL_BOX);
     Rslot_set_fill(scroll, 1.0f);
+    configureHiddenScroll(scroll);
     Rwidget_add_child(vbox, scroll);
 
     m_resultsBox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(m_resultsBox, 4.0f);
+    Rwidget_set_clipping(m_resultsBox, R_TRUE);
     Rwidget_add_child(scroll, m_resultsBox);
+
+    Rid footer = makeStyledLabel("Enter runs the selected entry  \xc2\xb7  Esc closes the palette", "dim");
+    Rwidget_add_child(vbox, footer);
 
     m_dialogRoot = border;
     rebuildResults("");
@@ -89,7 +117,8 @@ void CommandPalette::rebuildResults(const std::string& query) {
     matches.reserve(m_entries.size());
 
     for (size_t i = 0; i < m_entries.size(); ++i) {
-        const std::string target = m_entries[i].category + " " + m_entries[i].label + " " + m_entries[i].detail;
+        const std::string target = m_entries[i].category + " " + m_entries[i].label + " " +
+                                   m_entries[i].detail;
         if (auto score = search::fuzzyScore(query, target)) {
             matches.push_back({i, *score});
         }
@@ -102,17 +131,37 @@ void CommandPalette::rebuildResults(const std::string& query) {
     const size_t maxShown = std::min<size_t>(matches.size(), 25);
     m_rowActions.reserve(maxShown);
 
+    if (m_countLabel != R_INVALID_ID) {
+        const std::string count = std::to_string(maxShown) + " of " +
+                                  std::to_string(matches.size()) + " matches";
+        Rlabel_set_text(m_countLabel, count.c_str());
+    }
+
     for (size_t k = 0; k < maxShown; ++k) {
         const size_t idx = matches[k].index;
         m_filteredIndices.push_back(idx);
-
         const auto& entry = m_entries[idx];
-        std::string text = "[" + entry.category + "] " + entry.label;
+
+        Rid btn = Rwidget_create(R_WIDGET_BUTTON);
+        Rid row = Rwidget_create(R_WIDGET_HBOX);
+        Rpanel_set_spacing(row, 8.0f);
+        Rwidget_add_child(btn, row);
+
+        Rid pill = makePill(entry.category.c_str(), categoryColor(entry.category), 10.0f);
+        Rslot_set_valign(pill, R_VALIGN_CENTER);
+        Rwidget_add_child(row, pill);
+
+        Rid label = makeStyledLabel(entry.label.c_str(), "accent");
+        Rslot_set_fill(label, 1.0f);
+        Rslot_set_valign(label, R_VALIGN_CENTER);
+        Rwidget_add_child(row, label);
+
         if (!entry.detail.empty()) {
-            text += "  —  " + entry.detail;
+            Rid detail = makeStyledLabel(entry.detail.c_str(), "muted");
+            Rslot_set_valign(detail, R_VALIGN_CENTER);
+            Rwidget_add_child(row, detail);
         }
 
-        Rid btn = Rbutton_create(text.c_str());
         m_rowActions.push_back([this, idx]() {
             auto action = m_entries[idx].action;
             close();
@@ -125,7 +174,8 @@ void CommandPalette::rebuildResults(const std::string& query) {
     }
 
     if (maxShown == 0) {
-        Rwidget_add_child(m_resultsBox, Rlabel_create("No matching commands or files in Helheim."));
+        Rwidget_add_child(m_resultsBox, makeMarkdownLabel(
+            "No matching commands or files in Helheim.\n\nTry a shorter fragment or a category keyword such as `view` or `extensions`."));
     }
 }
 
@@ -165,6 +215,7 @@ void CommandPalette::onDialogClosed(Rid /*dialog*/, int /*result*/, void* userDa
         self->m_open = false;
         self->m_dialogRoot = R_INVALID_ID;
         self->m_input = R_INVALID_ID;
+        self->m_countLabel = R_INVALID_ID;
         self->m_resultsBox = R_INVALID_ID;
         self->m_rowActions.clear();
     }

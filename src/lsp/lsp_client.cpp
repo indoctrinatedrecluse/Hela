@@ -2,6 +2,8 @@
 #include "core/logger.hpp"
 #include "lsp/json_rpc.hpp"
 
+#include <algorithm>
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -51,9 +53,15 @@ std::string LspClient::pathToUri(const std::filesystem::path& path) {
 }
 
 bool LspClient::start(const std::string& command, const std::filesystem::path& workspaceRoot) {
-    if (m_running.load() || command.empty()) {
+    return start(command, std::vector<std::string>{}, workspaceRoot);
+}
+
+bool LspClient::start(const std::string& program, const std::vector<std::string>& args,
+                      const std::filesystem::path& workspaceRoot) {
+    if (m_running.load() || program.empty()) {
         return false;
     }
+    const std::string& command = program;
 
 #ifdef _WIN32
     SECURITY_ATTRIBUTES sa{};
@@ -77,12 +85,21 @@ bool LspClient::start(const std::string& command, const std::filesystem::path& w
     si.hStdError = hStdoutWrite;
 
     PROCESS_INFORMATION pi{};
-    std::string cmdCopy = command;
-    if (cmdCopy.find(' ') != std::string::npos) {
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(cmdCopy, ec)) {
-            cmdCopy = "\"" + cmdCopy + "\"";
-        }
+    std::string argPart;
+    for (const auto& arg : args) {
+        argPart += " \"" + arg + "\"";
+    }
+    std::string lowerProgram = program;
+    std::transform(lowerProgram.begin(), lowerProgram.end(), lowerProgram.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const bool isBatch = lowerProgram.size() >= 4 &&
+                         (lowerProgram.substr(lowerProgram.size() - 4) == ".cmd" ||
+                          lowerProgram.substr(lowerProgram.size() - 4) == ".bat");
+    std::string cmdCopy;
+    if (isBatch) {
+        cmdCopy = "cmd.exe /d /s /c \"\"" + program + "\"" + argPart + "\"";
+    } else {
+        cmdCopy = "\"" + program + "\"" + argPart;
     }
     const std::string cwd = workspaceRoot.string();
     BOOL ok = CreateProcessA(
@@ -124,6 +141,17 @@ bool LspClient::start(const std::string& command, const std::filesystem::path& w
     if (pipe(inPipe) != 0 || pipe(outPipe) != 0) {
         return false;
     }
+    std::vector<std::string> argStorage;
+    argStorage.push_back(program);
+    for (const auto& arg : args) {
+        argStorage.push_back(arg);
+    }
+    std::vector<char*> argv;
+    argv.reserve(argStorage.size() + 1);
+    for (auto& item : argStorage) {
+        argv.push_back(item.data());
+    }
+    argv.push_back(nullptr);
     pid_t pid = fork();
     if (pid < 0) {
         return false;
@@ -136,7 +164,7 @@ bool LspClient::start(const std::string& command, const std::filesystem::path& w
         close(inPipe[1]);
         close(outPipe[0]);
         close(outPipe[1]);
-        execlp(command.c_str(), command.c_str(), nullptr);
+        execvp(program.c_str(), argv.data());
         _exit(127);
     }
     close(inPipe[0]);
@@ -163,7 +191,21 @@ bool LspClient::start(const std::string& command, const std::filesystem::path& w
     nlohmann::json initParams = {
         {"processId", nullptr},
         {"rootUri", pathToUri(workspaceRoot)},
-        {"capabilities", nlohmann::json::object()}
+        {"rootPath", workspaceRoot.string()},
+        {"clientInfo", {{"name", "Hela"}, {"version", "1.0"}}},
+        {"capabilities", {
+            {"workspace", {{"workspaceFolders", true}, {"configuration", false}}},
+            {"textDocument", {
+                {"synchronization", {{"dynamicRegistration", false}, {"willSave", false}, {"didSave", true}}},
+                {"publishDiagnostics", {{"relatedInformation", true}}},
+                {"completion", {
+                    {"dynamicRegistration", false},
+                    {"completionItem", {{"snippetSupport", true}, {"documentationFormat", {"markdown", "plaintext"}}}},
+                    {"completionItemKind", {{"valueSet", {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25}}}}
+                }},
+                {"hover", {{"contentFormat", {"markdown", "plaintext"}}}}
+            }}
+        }}
     };
     sendRequest("initialize", initParams, [this](const nlohmann::json&) {
         sendNotification("initialized", nlohmann::json::object());
@@ -281,6 +323,32 @@ void LspClient::didChange(const std::string& uri, int version, const std::string
     });
 }
 
+void LspClient::didClose(const std::string& uri) {
+    sendNotification("textDocument/didClose", {
+        {"textDocument", {{"uri", uri}}}
+    });
+}
+
+int LspClient::completion(const std::string& uri, int line, int character, ResponseCallback cb) {
+    return sendRequest("textDocument/completion", {
+        {"textDocument", {{"uri", uri}}},
+        {"position", {{"line", line}, {"character", character}}},
+        {"context", {{"triggerKind", 1}}}
+    }, std::move(cb));
+}
+
+int LspClient::hover(const std::string& uri, int line, int character, ResponseCallback cb) {
+    return sendRequest("textDocument/hover", {
+        {"textDocument", {{"uri", uri}}},
+        {"position", {{"line", line}, {"character", character}}}
+    }, std::move(cb));
+}
+
+void LspClient::setDiagnosticsCallback(DiagnosticsCallback callback) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_diagnosticsCallback = std::move(callback);
+}
+
 void LspClient::feedIncomingBytes(const std::string& chunk) {
     std::vector<nlohmann::json> ready;
     {
@@ -329,8 +397,15 @@ void LspClient::handleMessage(const nlohmann::json& msg) {
                 diags.push_back(std::move(out));
             }
         }
-        std::lock_guard<std::mutex> lock(m_mutex);
-        m_diagnostics[uri] = std::move(diags);
+        DiagnosticsCallback callback;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_diagnostics[uri] = diags;
+            callback = m_diagnosticsCallback;
+        }
+        if (callback) {
+            callback(uri, diags);
+        }
     }
 }
 

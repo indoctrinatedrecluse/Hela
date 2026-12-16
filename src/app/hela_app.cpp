@@ -3,6 +3,7 @@
 #include "bridge/zep_raven_bridge.hpp"
 #include "core/logger.hpp"
 #include "core/notifications.hpp"
+#include "editor/snippet_engine.hpp"
 #include "extensions/compiler_detector.hpp"
 #include "extensions/extension_manager.hpp"
 #include "script/lua_host.hpp"
@@ -11,13 +12,18 @@
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
 #include "ui/command_palette.hpp"
+#include "ui/completion_dialog.hpp"
 #include "ui/continuity_panel.hpp"
+#include "ui/editor_dialogs.hpp"
+#include "ui/extensions_dialog.hpp"
 #include "ui/extensions_panel.hpp"
 #include "ui/git_studio_panel.hpp"
 #include "ui/notifications_panel.hpp"
 #include "ui/pane_splitter.hpp"
+#include "ui/pantheon_dialog.hpp"
 #include "ui/particle_overlay.hpp"
 #include "ui/problems_panel.hpp"
+#include "ui/theme.hpp"
 #include "ui/ui_utils.hpp"
 
 #include <Raven.h>
@@ -81,6 +87,7 @@ bool HelaApp::init() {
 
     Rerror_set_callback(&HelaApp::onRavenError);
     Rinit(R_BACKEND_VULKAN);
+    ui::applyHelaTheme();
 
     m_window = Rwindow_create(
         "HELA — Ruler of Helheim", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
@@ -109,21 +116,18 @@ bool HelaApp::init() {
     Rpanel_set_spacing(explorerTab, 6.0f);
     Rtab_view_add_tab(m_explorerPane, "Files", explorerTab);
 
-    Rid explorerHeader = Rwidget_create(R_WIDGET_HBOX);
-    Rpanel_set_spacing(explorerHeader, 6.0f);
+    Rid explorerHeader = ui::makeSectionHeader("folder", "Yggdrasil");
     Rwidget_add_child(explorerTab, explorerHeader);
 
-    Rid explorerTitle = ui::makeWrappedLabel("Yggdrasil Explorer");
-    Rslot_set_fill(explorerTitle, 1.0f);
-    Rwidget_add_child(explorerHeader, explorerTitle);
-
-    Rid folderBtn = Rbutton_create("Folder...");
+    Rid folderBtn = ui::makeIconButton("open", "Folder");
+    Rwidget_set_tooltip(folderBtn, "Choose a workspace folder");
     Rbutton_set_clicked_callback(folderBtn, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->openFolderDialog();
     }, this);
     Rwidget_add_child(explorerHeader, folderBtn);
 
     m_fileBrowser = Rfile_browser_create();
+    Rwidget_set_color(m_fileBrowser, R_COLOR_TEXT, 0.72f, 0.82f, 0.94f, 1.0f);
     Rfile_browser_set_mode(m_fileBrowser, R_FILE_BROWSER_OPEN);
     Rfile_browser_set_controls_visible(m_fileBrowser, R_FALSE);
     Rfile_browser_set_places_visible(m_fileBrowser, R_FALSE);
@@ -149,6 +153,7 @@ bool HelaApp::init() {
     m_bridge = std::make_unique<ZepRavenBridge>(m_window, m_config);
     Rslot_set_fill(m_bridge->widget(), 1.0f);
     Rwidget_set_clipping(m_bridge->widget(), R_TRUE);
+    applyLanguageSupport();
 
     // Continuity notes journal: mirrors the Zep buffer into the Continuity engine (C ABI)
     // and persists a crash-safe snapshot + journal owned by Hela.
@@ -186,8 +191,6 @@ bool HelaApp::init() {
         [this]() { restoreRecoveredNote(); });
     Rtab_view_add_tab(m_explorerPane, "Continuity", m_continuityPanel->widget());
 
-    Rtab_view_add_tab(m_explorerPane, "Continuity", m_continuityPanel->widget());
-
     // Bottom pane: tabbed Terminal / Problems / Notifications / Extensions
     m_terminalPane = Rwidget_create(R_WIDGET_TAB_VIEW);
     Rwidget_set_clipping(m_terminalPane, R_TRUE);
@@ -196,12 +199,8 @@ bool HelaApp::init() {
     Rpanel_set_spacing(m_terminalTab, 4.0f);
     Rtab_view_add_tab(m_terminalPane, "Terminal", m_terminalTab);
 
-    Rid termHeader = Rwidget_create(R_WIDGET_HBOX);
-    Rpanel_set_spacing(termHeader, 8.0f);
+    Rid termHeader = ui::makeSectionHeader("code", "Helheim Terminal (ConPTY)");
     Rwidget_add_child(m_terminalTab, termHeader);
-    Rid termTitle = ui::makeWrappedLabel("Helheim Terminal (ConPTY)");
-    Rslot_set_fill(termTitle, 1.0f);
-    Rwidget_add_child(termHeader, termTitle);
 
     m_terminal = std::make_unique<terminal::TerminalWidget>();
     Rslot_set_fill(m_terminal->widget(), 1.0f);
@@ -234,8 +233,11 @@ bool HelaApp::init() {
 
     // Bottom status bar: editor status (left) + notification counters (right)
     Rid statusBar = Rwidget_create(R_WIDGET_BORDER);
-    Rborder_set_background(statusBar, 0.06f, 0.08f, 0.11f, 1.0f);
-    Rborder_set_padding(statusBar, 10.0f, 4.0f, 10.0f, 4.0f);
+    Rborder_set_background(statusBar, ui::palette::kObsidian.r, ui::palette::kObsidian.g,
+                           ui::palette::kObsidian.b, 0.98f);
+    Rborder_set_outline(statusBar, 1.0f, ui::palette::kBorder.r, ui::palette::kBorder.g,
+                        ui::palette::kBorder.b, 0.6f);
+    Rborder_set_padding(statusBar, 10.0f, 5.0f, 10.0f, 5.0f);
     Rwidget_add_child(rootVBox, statusBar);
 
     Rid statusRow = Rwidget_create(R_WIDGET_HBOX);
@@ -243,35 +245,95 @@ bool HelaApp::init() {
     Rwidget_set_clipping(statusRow, R_TRUE);
     Rwidget_add_child(statusBar, statusRow);
 
+    Rid brandPill = ui::makePill("HELHEIM", ui::palette::kGold, 10.0f, 0.2f);
+    Rslot_set_valign(brandPill, R_VALIGN_CENTER);
+    Rwidget_add_child(statusRow, brandPill);
+
     m_statusLabel = Rlabel_create("Helheim Ready");
+    Rlabel_set_color(m_statusLabel, ui::palette::kTextMuted.r, ui::palette::kTextMuted.g,
+                     ui::palette::kTextMuted.b, 1.0f);
     Rslot_set_fill(m_statusLabel, 1.0f);
+    Rslot_set_valign(m_statusLabel, R_VALIGN_CENTER);
     Rwidget_add_child(statusRow, m_statusLabel);
 
     m_notifyLabel = Rlabel_create("");
-    Rlabel_set_color(m_notifyLabel, 0.98f, 0.80f, 0.42f, 1.0f);
+    Rlabel_set_color(m_notifyLabel, ui::palette::kGold.r, ui::palette::kGold.g,
+                     ui::palette::kGold.b, 1.0f);
+    Rslot_set_valign(m_notifyLabel, R_VALIGN_CENTER);
     Rwidget_add_child(statusRow, m_notifyLabel);
 
     // Ambient particle overlay across the entire app canvas
-    m_particles = std::make_unique<ui::ParticleOverlay>();
+    m_particles = std::make_unique<ui::ParticleOverlay>(m_window);
     Rwidget_add_child(rootOverlay, m_particles->widget());
 
     m_palette = std::make_unique<ui::CommandPalette>(m_window);
+    m_extensionsDialog = std::make_unique<ui::ExtensionsDialog>(*m_extensions);
+    m_completion = std::make_unique<ui::CompletionDialog>(m_window);
+    m_findReplace = std::make_unique<ui::FindReplaceDialog>(*m_bridge);
+    m_gotoLine = std::make_unique<ui::GotoLineDialog>(*m_bridge);
+    m_bridge->setShortcutHandler([this](uint32_t key, uint32_t modifiers) {
+        return handleGlobalShortcut(key, modifiers);
+    });
     m_workspaceIndex.setRoot(m_workspaceDir);
     m_treeSitter.setLanguage(tree_sitter_cpp());
 
-    // Language server: only spawn when clangd is available; otherwise record a miss
-    const std::string clangdPath = ext::CompilerDetector::findOnPath("clangd");
-    if (!clangdPath.empty()) {
-        if (!m_lsp.start(clangdPath, m_workspaceDir)) {
-            m_lspToolNote = "clangd failed to start (" + clangdPath + ")";
-            notifications().post(NotificationSeverity::Warning, "LSP",
-                                 "clangd could not be started", clangdPath);
-        }
-    } else {
-        m_lspToolNote = "clangd not found (install LLVM/clangd and restart Hela)";
-        notifications().post(NotificationSeverity::Missing, "LSP", "clangd not found",
-                             "C/C++ diagnostics are disabled: clangd is not on PATH or in the LLVM install directory.");
-    }
+    // Multi-language language-server orchestration: diagnostics feed the Problems panel,
+    // completion responses merge into the Mimir modal, and server lifecycle events
+    // reach the notification journal.
+    m_lsp.setDiagnosticsCallback(
+        [this](const std::filesystem::path&, const std::vector<lsp::Diagnostic>&,
+               const std::string&) {
+            refreshProblems(true);
+            updateStatusBar();
+        });
+    m_lsp.setCompletionCallback(
+        [this](uint64_t requestId, const std::string& languageId,
+               std::vector<lsp::CompletionItem> items) {
+            if (!m_completion || !m_completion->isOpen() || requestId == 0 ||
+                requestId != m_completion->activeRequestId()) {
+                return;
+            }
+            std::vector<ui::CompletionEntry> entries;
+            entries.reserve(items.size());
+            for (const auto& item : items) {
+                ui::CompletionEntry entry;
+                entry.label = item.label;
+                entry.detail = item.detail;
+                entry.insertText = item.insertText;
+                entry.source = "LSP";
+                entry.languageId = languageId;
+                entry.isSnippet = false;
+                entry.snippetFormat = item.isSnippet;
+                entry.startLine = item.startLine;
+                entry.startCharacter = item.startCharacter;
+                entry.endLine = item.endLine;
+                entry.endCharacter = item.endCharacter;
+                entries.push_back(std::move(entry));
+            }
+            const std::string server = m_lsp.serverNameForLanguage(languageId);
+            std::string note = server.empty()
+                                   ? m_lsp.noteForLanguage(languageId)
+                                   : "**LSP:** " + server + "  \xe2\x80\xa2  " +
+                                         std::to_string(items.size()) + " completions";
+            m_completion->mergeLspEntries(requestId, std::move(entries), note);
+        });
+    m_lsp.setServerEventCallback(
+        [this](const std::string& languageId, const std::string& serverName, bool running,
+               bool missing, const std::string& detail) {
+            std::string display = languageId;
+            if (m_extensions) {
+                display = m_extensions->languageDisplayName(languageId);
+            }
+            if (running) {
+                notifications().post(NotificationSeverity::Info, "LSP",
+                                     serverName + " ready for " + display, detail);
+            } else if (missing) {
+                notifications().post(NotificationSeverity::Missing, "LSP",
+                                     display + " language server unavailable", detail);
+            }
+            updateStatusBar();
+            refreshProblems(true);
+        });
 
     // Scripting hosts: Lua 5.4 + sol2 (editor plugins) and Raven Script (UI actions)
     m_lua = std::make_unique<script::LuaHost>();
@@ -425,6 +487,12 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
         static_cast<HelaApp*>(ud)->showExtensionsPanel();
     }, this);
 
+    Rid extensionsModalItem = Rmenu_add_item(viewMenu, "Extensions: Open Modal...");
+    Rmenu_item_set_shortcut(extensionsModalItem, R_KEY_E, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(extensionsModalItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->showExtensionsModal();
+    }, this);
+
     Rid reloadExtensionsItem = Rmenu_add_item(viewMenu, "Extensions: Reload Manifests");
     Rmenu_item_set_clicked_callback(reloadExtensionsItem, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->reloadExtensions();
@@ -442,8 +510,120 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
         static_cast<HelaApp*>(ud)->toggleEditorMode();
     }, this);
 
+    Rmenu_add_separator(editorMenu);
+
+    Rid findItem = Rmenu_add_item(editorMenu, "Find & Replace...");
+    Rmenu_item_set_shortcut(findItem, R_KEY_F, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(findItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openFindReplace(true);
+    }, this);
+
+    Rid gotoItem = Rmenu_add_item(editorMenu, "Go to Line...");
+    Rmenu_item_set_shortcut(gotoItem, R_KEY_G, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(gotoItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openGotoLine();
+    }, this);
+
+    Rid mimirItem = Rmenu_add_item(editorMenu, "Mimir: Snippets & Completions...");
+    Rmenu_item_set_shortcut(mimirItem, R_KEY_SPACE, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(mimirItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openSnippetsAndCompletions();
+    }, this);
+
+    Rmenu_add_separator(editorMenu);
+
+    Rid cursorBelowItem = Rmenu_add_item(editorMenu, "Multi-Cursor: Add Cursor Below");
+    Rmenu_item_set_shortcut(cursorBelowItem, R_KEY_DOWN, R_MOD_CTRL | R_MOD_ALT);
+    Rmenu_item_set_clicked_callback(cursorBelowItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->addCursorBelow();
+    }, this);
+
+    Rid cursorAboveItem = Rmenu_add_item(editorMenu, "Multi-Cursor: Add Cursor Above");
+    Rmenu_item_set_shortcut(cursorAboveItem, R_KEY_UP, R_MOD_CTRL | R_MOD_ALT);
+    Rmenu_item_set_clicked_callback(cursorAboveItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->addCursorAbove();
+    }, this);
+
+    Rid nextOccurrenceItem = Rmenu_add_item(editorMenu, "Multi-Cursor: Add Next Occurrence");
+    Rmenu_item_set_shortcut(nextOccurrenceItem, R_KEY_D, R_MOD_CTRL | R_MOD_ALT);
+    Rmenu_item_set_clicked_callback(nextOccurrenceItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->addNextOccurrence();
+    }, this);
+
+    Rid clearCursorsItem = Rmenu_add_item(editorMenu, "Multi-Cursor: Clear Extra Cursors");
+    Rmenu_item_set_clicked_callback(clearCursorsItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->clearExtraCursors();
+    }, this);
+
+    Rmenu_add_separator(editorMenu);
+
+    Rid duplicateLineItem = Rmenu_add_item(editorMenu, "Duplicate Line");
+    Rmenu_item_set_shortcut(duplicateLineItem, R_KEY_D, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(duplicateLineItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->duplicateLine();
+        static_cast<HelaApp*>(ud)->updateStatusBar();
+    }, this);
+
+    Rid deleteLineItem = Rmenu_add_item(editorMenu, "Delete Line");
+    Rmenu_item_set_shortcut(deleteLineItem, R_KEY_K, R_MOD_CTRL | R_MOD_SHIFT);
+    Rmenu_item_set_clicked_callback(deleteLineItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->deleteLine();
+        static_cast<HelaApp*>(ud)->updateStatusBar();
+    }, this);
+
+    Rid moveUpItem = Rmenu_add_item(editorMenu, "Move Line Up");
+    Rmenu_item_set_shortcut(moveUpItem, R_KEY_UP, R_MOD_ALT);
+    Rmenu_item_set_clicked_callback(moveUpItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->moveLineUp();
+    }, this);
+
+    Rid moveDownItem = Rmenu_add_item(editorMenu, "Move Line Down");
+    Rmenu_item_set_shortcut(moveDownItem, R_KEY_DOWN, R_MOD_ALT);
+    Rmenu_item_set_clicked_callback(moveDownItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->moveLineDown();
+    }, this);
+
+    Rid commentItem = Rmenu_add_item(editorMenu, "Toggle Line Comment");
+    Rmenu_item_set_shortcut(commentItem, R_KEY_SLASH, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(commentItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->toggleComment();
+    }, this);
+
+    Rid trimItem = Rmenu_add_item(editorMenu, "Trim Trailing Whitespace");
+    Rmenu_item_set_clicked_callback(trimItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->trimTrailingWhitespace();
+    }, this);
+
+    Rmenu_add_separator(editorMenu);
+
+    Rid zoomInItem = Rmenu_add_item(editorMenu, "Zoom In");
+    Rmenu_item_set_shortcut(zoomInItem, R_KEY_EQUAL, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(zoomInItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->adjustFontSize(1);
+        static_cast<HelaApp*>(ud)->updateStatusBar();
+    }, this);
+
+    Rid zoomOutItem = Rmenu_add_item(editorMenu, "Zoom Out");
+    Rmenu_item_set_shortcut(zoomOutItem, R_KEY_MINUS, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(zoomOutItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->adjustFontSize(-1);
+        static_cast<HelaApp*>(ud)->updateStatusBar();
+    }, this);
+
+    Rid zoomResetItem = Rmenu_add_item(editorMenu, "Reset Zoom");
+    Rmenu_item_set_shortcut(zoomResetItem, R_KEY_0, R_MOD_CTRL);
+    Rmenu_item_set_clicked_callback(zoomResetItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->m_bridge->resetFontSize();
+        static_cast<HelaApp*>(ud)->updateStatusBar();
+    }, this);
+
     // Help menu
     Rid helpMenu = Rmenu_add_menu(menuBar, "Help");
+    Rid pantheonItem = Rmenu_add_item(helpMenu, "Pantheon...");
+    Rmenu_item_set_clicked_callback(pantheonItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openPantheon();
+    }, this);
+
     Rid aboutItem = Rmenu_add_item(helpMenu, "About Hela");
     Rmenu_item_set_clicked_callback(aboutItem, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->openAbout();
@@ -499,9 +679,10 @@ void HelaApp::openPath(const std::filesystem::path& path) {
         }
     }
 
-    if (m_lsp.isRunning()) {
-        m_lsp.didOpen(lsp::LspClient::pathToUri(target), languageId, m_bridge->activeBufferText());
-    }
+    m_bridge->refreshActiveSyntax();
+    openLanguageServerForActiveFile();
+    m_lastSyncedDocGen = m_bridge->documentGeneration();
+    m_lastObservedDocGen = m_lastSyncedDocGen;
     updateStatusBar();
     refreshProblems(true);
 }
@@ -605,6 +786,12 @@ void HelaApp::showExtensionsPanel() {
     }
 }
 
+void HelaApp::showExtensionsModal() {
+    if (m_extensionsDialog) {
+        m_extensionsDialog->open(m_window);
+    }
+}
+
 void HelaApp::reloadExtensions() {
     if (m_extensions) {
         m_extensions->requestReload();
@@ -663,6 +850,22 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Toggle Terminal", "View", "Ctrl+`", [this]() { toggleTerminal(); }});
     entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
     entries.push_back({"Toggle Vim / Standard Mode", "Editor", "Switch keymap", [this]() { toggleEditorMode(); }});
+    entries.push_back({"Find & Replace...", "Editor", "Ctrl+F", [this]() { openFindReplace(true); }});
+    entries.push_back({"Go to Line...", "Editor", "Ctrl+G", [this]() { openGotoLine(); }});
+    entries.push_back({"Mimir: Snippets & Completions...", "Editor", "Ctrl+Space", [this]() { openSnippetsAndCompletions(); }});
+    entries.push_back({"Duplicate Line", "Editor", "Ctrl+Shift+D", [this]() { m_bridge->duplicateLine(); updateStatusBar(); }});
+    entries.push_back({"Delete Line", "Editor", "Ctrl+Shift+K", [this]() { m_bridge->deleteLine(); updateStatusBar(); }});
+    entries.push_back({"Move Line Up", "Editor", "Alt+Up", [this]() { m_bridge->moveLineUp(); }});
+    entries.push_back({"Move Line Down", "Editor", "Alt+Down", [this]() { m_bridge->moveLineDown(); }});
+    entries.push_back({"Toggle Line Comment", "Editor", "Ctrl+/", [this]() { m_bridge->toggleComment(); }});
+    entries.push_back({"Trim Trailing Whitespace", "Editor", "Clean lines", [this]() { m_bridge->trimTrailingWhitespace(); }});
+    entries.push_back({"Multi-Cursor: Add Cursor Below", "Editor", "Ctrl+Alt+Down", [this]() { m_bridge->addCursorBelow(); }});
+    entries.push_back({"Multi-Cursor: Add Cursor Above", "Editor", "Ctrl+Alt+Up", [this]() { m_bridge->addCursorAbove(); }});
+    entries.push_back({"Multi-Cursor: Add Next Occurrence", "Editor", "Ctrl+Alt+D", [this]() { m_bridge->addNextOccurrence(); }});
+    entries.push_back({"Multi-Cursor: Clear Extra Cursors", "Editor", "Esc", [this]() { m_bridge->clearExtraCursors(); }});
+    entries.push_back({"Zoom In", "Editor", "Ctrl+=", [this]() { m_bridge->adjustFontSize(1); updateStatusBar(); }});
+    entries.push_back({"Zoom Out", "Editor", "Ctrl+-", [this]() { m_bridge->adjustFontSize(-1); updateStatusBar(); }});
+    entries.push_back({"Reset Zoom", "Editor", "Ctrl+0", [this]() { m_bridge->resetFontSize(); updateStatusBar(); }});
     entries.push_back({"Reload Lua & Raven Scripts", "Plugins", "plugins/*.lua, ui.rvs", [this]() { reloadPlugins(); }});
     entries.push_back({"Continuity: Checkpoint Note Now", "Notes", "Flush snapshot + journal", [this]() { checkpointContinuity(); }});
     entries.push_back({"Continuity: Restore Recovered Note", "Notes", "Crash recovery", [this]() { restoreRecoveredNote(); }});
@@ -670,8 +873,10 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Notifications: Show Panel", "View", "Editor notification journal", [this]() { showNotificationsPanel(); }});
     entries.push_back({"Notifications: Clear All", "View", "Reset notification log", [this]() { clearNotifications(); }});
     entries.push_back({"Extensions: Show Manager", "Extensions", "Language support & conflicts", [this]() { showExtensionsPanel(); }});
+    entries.push_back({"Extensions: Open Modal...", "Extensions", "Ctrl+Shift+E", [this]() { showExtensionsModal(); }});
     entries.push_back({"Extensions: Reload Manifests", "Extensions", "Scan workspace extensions/", [this]() { reloadExtensions(); }});
     entries.push_back({"Extensions: Rescan Compilers", "Extensions", "Detect toolchains", [this]() { rescanCompilers(); }});
+    entries.push_back({"Pantheon of the Nine Realms", "Help", "Norse cosmology, realms & deities", [this]() { openPantheon(); }});
     entries.push_back({"About Hela", "Help", "Author, Links & MPL-2.0", [this]() { openAbout(); }});
 
     if (m_lua) {
@@ -696,6 +901,314 @@ void HelaApp::openCommandPalette() {
 
 void HelaApp::openAbout() {
     ui::showAboutDialog(m_window);
+}
+
+void HelaApp::openPantheon() {
+    ui::showPantheonDialog(m_window);
+}
+
+void HelaApp::openFindReplace(bool replaceMode) {
+    if (m_findReplace) {
+        m_findReplace->open(m_window, replaceMode);
+    }
+}
+
+void HelaApp::openGotoLine() {
+    if (m_gotoLine) {
+        m_gotoLine->open(m_window);
+    }
+}
+
+void HelaApp::applyLanguageSupport() {
+    if (!m_extensions || !m_bridge) {
+        return;
+    }
+    std::vector<std::pair<std::string, std::string>> mappings;
+    for (const auto& mapping : m_extensions->syntaxMappings()) {
+        mappings.emplace_back(mapping.pattern, mapping.grammar);
+    }
+    m_bridge->applySyntaxMappings(mappings);
+    m_lastSyntaxGen = m_extensions->generation();
+}
+
+void HelaApp::openLanguageServerForActiveFile() {
+    if (!m_extensions || !m_bridge) {
+        return;
+    }
+    const auto activePath = m_bridge->activeFilePath();
+    if (activePath.empty()) {
+        return;
+    }
+    const auto rule = m_extensions->languageForPath(activePath);
+    if (!rule) {
+        return;
+    }
+    const auto lspServers = m_extensions->lspServersForLanguage(rule->languageId);
+    if (lspServers.empty()) {
+        return;
+    }
+    std::vector<lsp::ServerCandidate> candidates;
+    for (const auto& info : lspServers) {
+        lsp::ServerCandidate candidate;
+        candidate.id = info.id;
+        candidate.name = info.name.empty() ? info.id : info.name;
+        candidate.executable = info.available ? info.executable : std::string();
+        candidate.args = info.args;
+        candidates.push_back(std::move(candidate));
+    }
+    m_lsp.openDocument(activePath, rule->languageId, rule->lspLanguageId,
+                       m_bridge->activeBufferText(), candidates, m_workspaceDir);
+}
+
+bool HelaApp::expandSnippetPrefixAtCursor() {
+    if (!m_extensions || !m_bridge) {
+        return false;
+    }
+    const auto activePath = m_bridge->activeFilePath();
+    if (activePath.empty()) {
+        return false;
+    }
+    const auto rule = m_extensions->languageForPath(activePath);
+    if (!rule) {
+        return false;
+    }
+    const std::string word = m_bridge->wordBeforeCursor();
+    if (word.empty()) {
+        return false;
+    }
+    ext::SnippetDefinition matched;
+    bool found = false;
+    for (const auto& def : m_extensions->snippetsForLanguage(rule->languageId)) {
+        if (def.prefix == word) {
+            matched = def;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        return false;
+    }
+    const auto offsetOpt = m_bridge->activeCursorByteOffset();
+    if (!offsetOpt || *offsetOpt < word.size()) {
+        return false;
+    }
+    const size_t offset = *offsetOpt;
+    editor::SnippetContext context;
+    context.filename = activePath.string();
+    context.directory = m_workspaceDir.string();
+    if (const char* clip = Rclipboard_get_text()) {
+        context.clipboard = clip;
+    }
+    const auto expanded = editor::expandSnippet(matched.body, context);
+    m_bridge->insertSnippetText(offset - word.size(), word.size(), expanded.text,
+                                expanded.placement.cursorStart, expanded.placement.cursorEnd,
+                                expanded.placement.hasSelection);
+    updateStatusBar();
+    return true;
+}
+
+void HelaApp::openSnippetsAndCompletions() {
+    if (!m_completion || !m_bridge) {
+        return;
+    }
+    const auto activePath = m_bridge->activeFilePath();
+    const std::string languageId =
+        (m_extensions && !activePath.empty()) ? m_extensions->languageIdForPath(activePath)
+                                              : std::string("plaintext");
+    const auto rule = (m_extensions && !activePath.empty())
+                          ? m_extensions->languageForPath(activePath)
+                          : std::nullopt;
+    const std::string displayName =
+        m_extensions ? m_extensions->languageDisplayName(languageId) : languageId;
+
+    m_completionOffset = m_bridge->activeCursorByteOffset().value_or(0);
+    const std::string word = m_bridge->wordBeforeCursor();
+    m_completionWordLength = word.size();
+    const auto lineCol = m_bridge->activeCursorLineColumn();
+    m_completionLine = std::max(0, lineCol.first - 1);
+    m_completionChar = std::max(0, lineCol.second - 1);
+    m_completionLanguage = languageId;
+    m_completionRequest = 0;
+
+    std::vector<ui::CompletionEntry> entries;
+    if (m_extensions) {
+        for (const auto& def : m_extensions->snippetsForLanguage(languageId)) {
+            ui::CompletionEntry entry;
+            entry.label = def.prefix;
+            entry.detail = def.title.empty() ? def.description : def.title;
+            entry.insertText = def.body;
+            entry.source = "SNIPPET";
+            entry.languageId = def.languageId;
+            entry.isSnippet = true;
+            entries.push_back(std::move(entry));
+        }
+    }
+
+    std::string lspNote = "Snippets only \xe2\x80\x94 no language server is configured for this language.";
+    if (!activePath.empty() && !languageId.empty()) {
+        const uint64_t requestId =
+            m_lsp.requestCompletion(activePath, m_completionLine, m_completionChar);
+        if (requestId != 0) {
+            m_completionRequest = requestId;
+            const std::string server = m_lsp.serverNameForLanguage(languageId);
+            lspNote = "**LSP:** " + ui::mdEscape(server.empty() ? languageId : server) +
+                      "  \xe2\x80\xa2  requesting completions...";
+        } else if (rule && !rule->lspServers.empty()) {
+            const std::string note = m_lsp.noteForLanguage(languageId);
+            lspNote = note.empty() ? "**LSP:** no language server is running for this language."
+                                   : "**LSP:** " + ui::mdEscape(note);
+        }
+    }
+
+    m_completion->open(
+        std::move(entries), displayName, lspNote, m_completionRequest,
+        [this](const ui::CompletionEntry& entry) {
+            if (!m_bridge) {
+                return;
+            }
+            const std::string text = m_bridge->activeBufferText();
+            size_t replaceStart = m_completionOffset >= m_completionWordLength
+                                      ? m_completionOffset - m_completionWordLength
+                                      : 0;
+            size_t replaceLength = m_completionWordLength;
+            if (!entry.isSnippet && entry.startLine >= 0 && entry.endLine >= 0) {
+                const size_t start = lsp::LspManager::byteOffsetForPosition(
+                    text, entry.startLine, entry.startCharacter);
+                const size_t end = lsp::LspManager::byteOffsetForPosition(
+                    text, entry.endLine, entry.endCharacter);
+                replaceStart = std::min(start, text.size());
+                replaceLength = end >= start ? std::min(end - start, text.size() - replaceStart) : 0;
+            }
+            editor::SnippetContext context;
+            context.filename = m_bridge->activeFilePath().string();
+            context.directory = m_workspaceDir.string();
+            if (const char* clip = Rclipboard_get_text()) {
+                context.clipboard = clip;
+            }
+            if (entry.isSnippet || entry.snippetFormat) {
+                const auto expanded = editor::expandSnippet(entry.insertText, context);
+                m_bridge->insertSnippetText(replaceStart, replaceLength, expanded.text,
+                                            expanded.placement.cursorStart,
+                                            expanded.placement.cursorEnd,
+                                            expanded.placement.hasSelection);
+            } else {
+                m_bridge->insertSnippetText(replaceStart, replaceLength, entry.insertText,
+                                            entry.insertText.size(), entry.insertText.size(), false);
+            }
+            updateStatusBar();
+        });
+}
+
+bool HelaApp::handleGlobalShortcut(uint32_t key, uint32_t modifiers) {
+    const bool ctrl = (modifiers & R_MOD_CTRL) != 0;
+    const bool shift = (modifiers & R_MOD_SHIFT) != 0;
+    const bool alt = (modifiers & R_MOD_ALT) != 0;
+    if (!ctrl && !alt && !shift && key == R_KEY_TAB) {
+        if (expandSnippetPrefixAtCursor()) {
+            return true;
+        }
+    }
+    if (ctrl && !alt && key == R_KEY_SPACE) {
+        openSnippetsAndCompletions();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_P) {
+        openCommandPalette();
+        return true;
+    }
+    if (ctrl && !alt && shift && key == R_KEY_E) {
+        showExtensionsModal();
+        return true;
+    }
+    if (ctrl && !alt && (key == R_KEY_F || key == R_KEY_H)) {
+        openFindReplace(true);
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_G) {
+        openGotoLine();
+        return true;
+    }
+    if (ctrl && !alt && shift && key == R_KEY_O) {
+        openFolderDialog();
+        return true;
+    }
+    if (ctrl && !alt && !shift && key == R_KEY_O) {
+        openFileDialog();
+        return true;
+    }
+    if (ctrl && !alt && shift && key == R_KEY_S) {
+        saveFileAsDialog();
+        return true;
+    }
+    if (ctrl && !alt && !shift && key == R_KEY_S) {
+        saveFile();
+        return true;
+    }
+    if (ctrl && !alt && !shift && key == R_KEY_B) {
+        toggleExplorer();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_GRAVE) {
+        toggleTerminal();
+        return true;
+    }
+    if (ctrl && alt && key == R_KEY_DOWN) {
+        m_bridge->addCursorBelow();
+        return true;
+    }
+    if (ctrl && alt && key == R_KEY_UP) {
+        m_bridge->addCursorAbove();
+        return true;
+    }
+    if (ctrl && alt && key == R_KEY_D) {
+        m_bridge->addNextOccurrence();
+        return true;
+    }
+    if (ctrl && !alt && !shift && key == R_KEY_D) {
+        if (!m_bridge->isVimMode()) {
+            m_bridge->addNextOccurrence();
+            return true;
+        }
+        return false;
+    }
+    if (ctrl && !alt && shift && key == R_KEY_D) {
+        m_bridge->duplicateLine();
+        updateStatusBar();
+        return true;
+    }
+    if (ctrl && !alt && shift && key == R_KEY_K) {
+        m_bridge->deleteLine();
+        updateStatusBar();
+        return true;
+    }
+    if (!ctrl && alt && key == R_KEY_UP) {
+        m_bridge->moveLineUp();
+        return true;
+    }
+    if (!ctrl && alt && key == R_KEY_DOWN) {
+        m_bridge->moveLineDown();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_SLASH) {
+        m_bridge->toggleComment();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_EQUAL) {
+        m_bridge->adjustFontSize(1);
+        updateStatusBar();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_MINUS) {
+        m_bridge->adjustFontSize(-1);
+        updateStatusBar();
+        return true;
+    }
+    if (ctrl && !alt && key == R_KEY_0) {
+        m_bridge->resetFontSize();
+        updateStatusBar();
+        return true;
+    }
+    return false;
 }
 
 void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
@@ -723,6 +1236,9 @@ void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
     if (m_extensions) {
         m_extensions->init(m_config, m_workspaceDir);
     }
+    m_lsp.shutdown();
+    m_lastSyncedDocGen = std::numeric_limits<uint64_t>::max();
+    m_lastObservedDocGen = std::numeric_limits<uint64_t>::max();
     updateStatusBar();
 }
 
@@ -732,18 +1248,30 @@ void HelaApp::updateStatusBar() {
     }
     std::string status = m_bridge->activeBufferSummary();
     const auto activePath = m_bridge->activeFilePath();
+    const auto cursorPos = m_bridge->activeCursorLineColumn();
+    status += "  |  Ln " + std::to_string(cursorPos.first) + ", Col " +
+              std::to_string(cursorPos.second);
+    status += "  |  zoom " + std::to_string(static_cast<int>(m_bridge->fontSize())) + "px";
 
     // Language id / grammar / compiler come from the extension manager rules.
     std::string grammar;
+    std::string activeLanguageId;
+    bool languageHasLsp = false;
     if (m_extensions && !activePath.empty()) {
         if (auto rule = m_extensions->languageForPath(activePath)) {
             grammar = rule->grammar;
+            activeLanguageId = rule->languageId;
+            languageHasLsp = !rule->lspServers.empty();
             status += "  |  " + (rule->displayName.empty() ? rule->languageId : rule->displayName);
             if (auto compiler = m_extensions->compilerForLanguage(rule->languageId)) {
                 status += " · " + compiler->id +
                           (compiler->version.empty() ? std::string() : " " + compiler->version);
             } else if (!rule->compilers.empty() && m_extensions->compilersScanned()) {
                 status += " · compiler: missing";
+            }
+            const size_t snippetCount = m_extensions->snippetsForLanguage(rule->languageId).size();
+            if (snippetCount > 0) {
+                status += " · snippets:" + std::to_string(snippetCount);
             }
         }
     }
@@ -767,9 +1295,13 @@ void HelaApp::updateStatusBar() {
                 status += "  |  AST folds:" + std::to_string(folds.size());
             }
         }
-        if (m_lsp.isRunning()) {
-            const auto diags = m_lsp.diagnosticsForUri(lsp::LspClient::pathToUri(activePath));
-            status += "  |  LSP diags:" + std::to_string(diags.size());
+        if (!activeLanguageId.empty() && m_lsp.runningForLanguage(activeLanguageId)) {
+            const std::string server = m_lsp.serverNameForLanguage(activeLanguageId);
+            const auto diags = m_lsp.diagnosticsForPath(activePath);
+            status += "  |  lsp:" + (server.empty() ? activeLanguageId : server) +
+                      " diags:" + std::to_string(diags.size());
+        } else if (languageHasLsp && m_extensions && m_extensions->compilersScanned()) {
+            status += "  |  lsp: offline";
         }
     }
 
@@ -830,7 +1362,27 @@ void HelaApp::refreshProblems(bool force) {
     if (force) {
         m_problemsPanel->invalidate();
     }
-    m_problemsPanel->refresh(m_lsp, m_bridge->activeFilePath(), m_lsp.isRunning(), m_lspToolNote);
+    const auto activePath = m_bridge->activeFilePath();
+    std::string languageId;
+    if (m_extensions && !activePath.empty()) {
+        if (const auto rule = m_extensions->languageForPath(activePath)) {
+            languageId = rule->languageId;
+        }
+    }
+    const bool lspRunning = !languageId.empty() && m_lsp.runningForLanguage(languageId);
+    std::string note;
+    if (!lspRunning) {
+        if (!languageId.empty()) {
+            note = m_lsp.noteForLanguage(languageId);
+        }
+        if (note.empty()) {
+            note = "no language server is running for this file";
+        }
+    }
+    const std::string serverName =
+        lspRunning ? m_lsp.serverNameForLanguage(languageId) : std::string();
+    m_problemsPanel->refresh(m_lsp.diagnosticsForPath(activePath), activePath, lspRunning, note,
+                             serverName);
 }
 
 void HelaApp::syncContinuity() {
@@ -949,6 +1501,15 @@ void HelaApp::onBottomTabChanged(Rid tabView, int index, void* userData) {
 }
 
 void HelaApp::frameTick(double /*deltaSeconds*/) {
+    // Return keyboard focus to the editor whenever a modal closes.
+    if (m_window != R_INVALID_ID && m_bridge) {
+        const bool hasDialog = Rwindow_has_dialog(m_window) != 0;
+        if (m_hadOpenDialog && !hasDialog) {
+            Rwidget_focus(m_bridge->widget());
+        }
+        m_hadOpenDialog = hasDialog;
+    }
+
     // Pane constraints are enforced before layout so a drag can never leave the
     // allowed +/-30% envelope, including while the OS resizes the window.
     if (m_mainSplitter) {
@@ -973,10 +1534,32 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
         const uint64_t extensionGen = m_extensions->generation();
         if (extensionGen != m_lastExtensionGen) {
             m_lastExtensionGen = extensionGen;
+            if (extensionGen != m_lastSyntaxGen) {
+                applyLanguageSupport();
+            }
+            if (m_bridge && m_lastSyncedDocGen != std::numeric_limits<uint64_t>::max()) {
+                openLanguageServerForActiveFile();
+            }
             if (m_extensionsPanel) {
                 m_extensionsPanel->refresh();
             }
             updateStatusBar();
+        }
+    }
+
+    m_lsp.poll();
+    if (m_bridge) {
+        const uint64_t docGen = m_bridge->documentGeneration();
+        const auto activePath = m_bridge->activeFilePath();
+        if (docGen != m_lastObservedDocGen) {
+            m_lastObservedDocGen = docGen;
+            m_lspIdleFrames = 0;
+        } else if (m_lspIdleFrames < 1000) {
+            ++m_lspIdleFrames;
+        }
+        if (docGen != m_lastSyncedDocGen && m_lspIdleFrames >= 6 && !activePath.empty()) {
+            m_lastSyncedDocGen = docGen;
+            m_lsp.updateDocument(activePath, m_bridge->activeBufferText());
         }
     }
 
@@ -989,7 +1572,22 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
         updateNotificationStatus();
     }
 
+    if (m_extensionsDialog) {
+        m_extensionsDialog->tick();
+    }
+
     ++m_frameCounter;
+    if (m_frameCounter % 10 == 0 && m_bridge) {
+        const auto pos = m_bridge->activeCursorLineColumn();
+        const int zoom = static_cast<int>(m_bridge->fontSize());
+        if (pos.first != m_lastStatusLine || pos.second != m_lastStatusColumn ||
+            zoom != m_lastStatusFontStep) {
+            m_lastStatusLine = pos.first;
+            m_lastStatusColumn = pos.second;
+            m_lastStatusFontStep = zoom;
+            updateStatusBar();
+        }
+    }
     if (m_frameCounter % 20 == 0) {
         refreshProblems(false);
     }
@@ -1013,11 +1611,15 @@ void HelaApp::shutdown() {
     }
 
     Rset_frame_callback(nullptr, nullptr);
-    m_lsp.stop();
+    m_lsp.shutdown();
     if (m_terminal) {
         m_terminal->stop();
     }
     m_palette.reset();
+    m_completion.reset();
+    m_findReplace.reset();
+    m_gotoLine.reset();
+    m_extensionsDialog.reset();
     m_notificationsPanel.reset();
     m_problemsPanel.reset();
     m_extensionsPanel.reset();

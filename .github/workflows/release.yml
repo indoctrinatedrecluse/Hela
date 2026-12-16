@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    name: Windows x64 Release
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Hela
+        shell: powershell
+        run: ./scripts/build.ps1
+
+      - name: Package release
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Version = "${{ github.ref_name }}"
+          $Stage = "dist/hela-$Version-windows-x64"
+          New-Item -ItemType Directory -Path $Stage -Force | Out-Null
+          Copy-Item "build/windows-ninja/hela.exe" $Stage
+          if (Test-Path "build/windows-ninja/continuity_engine.dll") {
+            Copy-Item "build/windows-ninja/continuity_engine.dll" $Stage
+          }
+          Copy-Item "README.md", "CHANGELOG.md", "LICENSE" $Stage
+          Compress-Archive -Path "$Stage/*" -DestinationPath "dist/hela-$Version-windows-x64.zip" -Force
+          $Hash = (Get-FileHash "dist/hela-$Version-windows-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$Hash  hela-$Version-windows-x64.zip" | Set-Content "dist/hela-$Version-windows-x64.zip.sha256"
+
+      - name: Publish GitHub Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $Version = "${{ github.ref_name }}"
+          gh release create $Version `
+            "dist/hela-$Version-windows-x64.zip" `
+            "dist/hela-$Version-windows-x64.zip.sha256" `
+            --title "Hela $Version" `
+            --generate-notes

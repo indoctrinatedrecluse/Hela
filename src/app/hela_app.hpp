@@ -2,7 +2,7 @@
 
 #include "core/config.hpp"
 #include "git/git_service.hpp"
-#include "lsp/lsp_client.hpp"
+#include "lsp/lsp_manager.hpp"
 #include "search/workspace_index.hpp"
 #include "syntax/tree_sitter_session.hpp"
 
@@ -32,9 +32,13 @@ class RavenScriptHost;
 }
 namespace ui {
 class CommandPalette;
+class CompletionDialog;
 class ContinuityPanel;
+class ExtensionsDialog;
 class ExtensionsPanel;
+class FindReplaceDialog;
 class GitStudioPanel;
+class GotoLineDialog;
 class NotificationsPanel;
 class PaneSplitter;
 class ParticleOverlay;
@@ -79,9 +83,18 @@ private:
     void showProblemsPanel();
     void showNotificationsPanel();
     void showExtensionsPanel();
+    void showExtensionsModal();
     void showBottomTab(Rid content);
     void openCommandPalette();
     void openAbout();
+    void openPantheon();
+    void openFindReplace(bool replaceMode);
+    void openGotoLine();
+    void openSnippetsAndCompletions();
+    void applyLanguageSupport();
+    void openLanguageServerForActiveFile();
+    bool expandSnippetPrefixAtCursor();
+    bool handleGlobalShortcut(uint32_t key, uint32_t modifiers);
     void setWorkspaceDirectory(const std::filesystem::path& dir);
     void updateStatusBar();
     void updateNotificationStatus();
@@ -100,14 +113,26 @@ private:
     bool m_initialized = false;
     bool m_explorerVisible = true;
     bool m_terminalVisible = true;
+    bool m_hadOpenDialog = false;
 
     HelaConfig m_config;
     std::filesystem::path m_workspaceDir;
     git::GitService m_git;
     search::WorkspaceIndex m_workspaceIndex;
     syntax::TreeSitterSession m_treeSitter;
-    lsp::LspClient m_lsp;
-    std::string m_lspToolNote;
+    lsp::LspManager m_lsp;
+
+    // Completion / snippet insertion context captured when Mimir opens.
+    size_t m_completionOffset = 0;
+    size_t m_completionWordLength = 0;
+    int m_completionLine = 0;
+    int m_completionChar = 0;
+    std::string m_completionLanguage;
+    uint64_t m_completionRequest = 0;
+    uint64_t m_lastSyncedDocGen = std::numeric_limits<uint64_t>::max();
+    uint64_t m_lastObservedDocGen = std::numeric_limits<uint64_t>::max();
+    int m_lspIdleFrames = 0;
+    uint64_t m_lastSyntaxGen = std::numeric_limits<uint64_t>::max();
 
     Rid m_window = R_INVALID_ID;
     Rid m_explorerPane = R_INVALID_ID;
@@ -136,10 +161,17 @@ private:
     std::unique_ptr<ui::ExtensionsPanel> m_extensionsPanel;
     std::unique_ptr<ui::NotificationsPanel> m_notificationsPanel;
     std::unique_ptr<ui::ProblemsPanel> m_problemsPanel;
+    std::unique_ptr<ui::ExtensionsDialog> m_extensionsDialog;
+    std::unique_ptr<ui::CompletionDialog> m_completion;
+    std::unique_ptr<ui::FindReplaceDialog> m_findReplace;
+    std::unique_ptr<ui::GotoLineDialog> m_gotoLine;
 
     uint64_t m_lastNotificationGen = std::numeric_limits<uint64_t>::max();
     uint64_t m_lastExtensionGen = std::numeric_limits<uint64_t>::max();
     uint64_t m_frameCounter = 0;
+    int m_lastStatusLine = -1;
+    int m_lastStatusColumn = -1;
+    int m_lastStatusFontStep = -1;
     std::string m_lastStatusActivePath;
 };
 

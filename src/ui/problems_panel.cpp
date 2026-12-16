@@ -32,11 +32,11 @@ std::string severityTag(int severity) {
 SeverityColor problemColor(int severity) {
     switch (severity) {
     case 1:
-        return {0.98f, 0.48f, 0.44f};
+        return {palette::kDanger.r, palette::kDanger.g, palette::kDanger.b};
     case 2:
-        return {0.98f, 0.80f, 0.42f};
+        return {palette::kWarning.r, palette::kWarning.g, palette::kWarning.b};
     case 3:
-        return {0.66f, 0.84f, 0.98f};
+        return {palette::kFrost.r, palette::kFrost.g, palette::kFrost.b};
     default:
         return {0.72f, 0.76f, 0.82f};
     }
@@ -46,22 +46,22 @@ SeverityColor problemColor(int severity) {
 
 ProblemsPanel::ProblemsPanel() {
     m_root = Rwidget_create(R_WIDGET_VBOX);
-    Rpanel_set_spacing(m_root, 6.0f);
+    Rpanel_set_spacing(m_root, 8.0f);
     Rwidget_set_clipping(m_root, R_TRUE);
 
     Rid header = Rwidget_create(R_WIDGET_HBOX);
     Rpanel_set_spacing(header, 6.0f);
     Rwidget_add_child(m_root, header);
 
-    Rid title = makeWrappedLabel("Problems");
+    Rid title = makeSectionHeader("warning", "Problems");
     Rslot_set_fill(title, 1.0f);
     Rwidget_add_child(header, title);
 
-    Rid refreshBtn = Rbutton_create("Refresh");
+    Rid refreshBtn = makeIconButton("refresh", "Refresh");
     Rbutton_set_clicked_callback(refreshBtn, &ProblemsPanel::onRefreshClicked, this);
     Rwidget_add_child(header, refreshBtn);
 
-    m_summaryLabel = makeWrappedLabel("No active file");
+    m_summaryLabel = makeMarkdownLabel("No active file");
     Rwidget_add_child(m_root, m_summaryLabel);
 
     m_scroll = Rwidget_create(R_WIDGET_SCROLL_BOX);
@@ -70,7 +70,7 @@ ProblemsPanel::ProblemsPanel() {
     Rwidget_add_child(m_root, m_scroll);
 
     m_content = Rwidget_create(R_WIDGET_VBOX);
-    Rpanel_set_spacing(m_content, 4.0f);
+    Rpanel_set_spacing(m_content, 6.0f);
     Rwidget_set_clipping(m_content, R_TRUE);
     Rwidget_add_child(m_scroll, m_content);
 }
@@ -80,12 +80,13 @@ void ProblemsPanel::onRefreshClicked(Rid /*button*/, void* userData) {
     self->m_lastKey.clear(); // next periodic refresh rebuilds the list
 }
 
-void ProblemsPanel::refresh(const lsp::LspClient& lsp, const std::filesystem::path& activePath,
-                            bool lspRunning, const std::string& lspNote) {
+void ProblemsPanel::refresh(const std::vector<lsp::Diagnostic>& diagnostics,
+                            const std::filesystem::path& activePath, bool lspRunning,
+                            const std::string& lspNote, const std::string& serverName) {
     std::vector<ProblemItem> items;
-    std::string key = activePath.generic_string() + "|" + (lspRunning ? "1" : "0") + "|" + lspNote;
+    std::string key = activePath.generic_string() + "|" + (lspRunning ? "1" : "0") + "|" + lspNote +
+                      "|" + serverName;
     if (lspRunning && !activePath.empty()) {
-        const auto diagnostics = lsp.diagnosticsForUri(lsp::LspClient::pathToUri(activePath));
         items.reserve(diagnostics.size());
         for (const auto& diag : diagnostics) {
             ProblemItem item;
@@ -96,12 +97,8 @@ void ProblemsPanel::refresh(const lsp::LspClient& lsp, const std::filesystem::pa
             items.push_back(std::move(item));
         }
         std::sort(items.begin(), items.end(), [](const ProblemItem& a, const ProblemItem& b) {
-            if (a.line != b.line) {
-                return a.line < b.line;
-            }
-            if (a.character != b.character) {
-                return a.character < b.character;
-            }
+            if (a.line != b.line) return a.line < b.line;
+            if (a.character != b.character) return a.character < b.character;
             return a.severity < b.severity;
         });
         key += "|" + std::to_string(items.size());
@@ -119,58 +116,86 @@ void ProblemsPanel::refresh(const lsp::LspClient& lsp, const std::filesystem::pa
 
     if (activePath.empty()) {
         Rlabel_set_text(m_summaryLabel, "No active file");
-        Rwidget_add_child(m_content, makeWrappedLabel("Open a file to see its diagnostics."));
+        Rid card = makeCard(12.0f);
+        Rwidget_add_child(card, makeMarkdownLabel("Open a file to see its diagnostics."));
+        Rwidget_add_child(m_content, card);
         return;
     }
 
     const std::string filename = activePath.filename().string();
     if (!lspRunning) {
-        const std::string note = lspNote.empty() ? "language server is not running"
-                                                 : lspNote;
-        const std::string summary = "Language server unavailable — " + note;
+        const std::string note = lspNote.empty() ? "language server is not running" : lspNote;
+        const std::string summary = "**Language server unavailable** \xe2\x80\x94 " + mdEscape(note);
         Rlabel_set_text(m_summaryLabel, summary.c_str());
-        Rwidget_add_child(m_content, makeWrappedLabel(
-            "Code diagnostics require a running language server (e.g. clangd for C/C++). "
-            "Install one and restart Hela; compiler detection runs automatically."));
+        Rid card = makeCard(12.0f, palette::kPanelRaised, palette::kWarning, 10.0f, 0.5f);
+        Rwidget_add_child(card, makeMarkdownLabel(
+            "Code diagnostics require a running language server (for example `clangd` for C/C++).\n\n"
+            "Install one, ensure it is on `PATH`, and restart Hela; compiler detection runs automatically."));
+        Rwidget_add_child(m_content, card);
         return;
     }
 
     size_t errors = 0;
     size_t warnings = 0;
     for (const auto& item : items) {
-        if (item.severity == 1) {
-            ++errors;
-        } else if (item.severity == 2) {
-            ++warnings;
-        }
+        if (item.severity == 1) ++errors;
+        else if (item.severity == 2) ++warnings;
     }
 
-    std::string summary = filename;
+    std::string summary = "**" + mdEscape(filename) + "**";
+    if (!serverName.empty()) {
+        summary += "  (`" + mdEscape(serverName) + "`)";
+    }
     if (items.empty()) {
-        summary += " — no problems";
+        summary += "  \xe2\x80\xa2  no problems";
     } else {
-        summary += " — " + std::to_string(items.size()) + " problems";
-        if (errors > 0) {
-            summary += " · " + std::to_string(errors) + " errors";
-        }
-        if (warnings > 0) {
-            summary += " · " + std::to_string(warnings) + " warnings";
-        }
+        summary += "  \xe2\x80\xa2  **" + std::to_string(items.size()) + "** problems";
+        if (errors > 0) summary += "  \xe2\x80\xa2  **" + std::to_string(errors) + "** errors";
+        if (warnings > 0) summary += "  \xe2\x80\xa2  **" + std::to_string(warnings) + "** warnings";
     }
     Rlabel_set_text(m_summaryLabel, summary.c_str());
 
     if (items.empty()) {
-        Rwidget_add_child(m_content, makeWrappedLabel("No problems reported for the active file."));
+        Rid card = makeCard(12.0f);
+        Rid row = Rwidget_create(R_WIDGET_HBOX);
+        Rpanel_set_spacing(row, 8.0f);
+        Rid icon = makeIcon("check-circle", 16.0f);
+        Rslot_set_valign(icon, R_VALIGN_TOP);
+        Rwidget_add_child(row, icon);
+        Rid label = makeMarkdownLabel("No problems reported for the active file.");
+        Rslot_set_fill(label, 1.0f);
+        Rwidget_add_child(row, label);
+        Rwidget_add_child(card, row);
+        Rwidget_add_child(m_content, card);
         return;
     }
 
     for (const auto& item : items) {
-        std::string text = std::to_string(item.line + 1) + ":" + std::to_string(item.character + 1) +
-                           "  [" + severityTag(item.severity) + "]  " + item.message;
-        Rid label = makeWrappedLabel(text.c_str());
-        const SeverityColor color = problemColor(item.severity);
-        Rlabel_set_color(label, color.r, color.g, color.b, 1.0f);
-        Rwidget_add_child(m_content, label);
+        const SeverityColor c = problemColor(item.severity);
+        const Rgb color{c.r, c.g, c.b};
+        Rid card = makeCard(9.0f, palette::kPanel, color, 8.0f, 0.36f);
+        Rid box = Rwidget_create(R_WIDGET_VBOX);
+        Rpanel_set_spacing(box, 3.0f);
+        Rwidget_add_child(card, box);
+        Rwidget_add_child(m_content, card);
+
+        Rid top = Rwidget_create(R_WIDGET_HBOX);
+        Rpanel_set_spacing(top, 6.0f);
+        Rwidget_add_child(box, top);
+
+        Rid pill = makePill(severityTag(item.severity).c_str(), color);
+        Rwidget_add_child(top, pill);
+
+        const std::string loc = "`" + std::to_string(item.line + 1) + ":" +
+                                std::to_string(item.character + 1) + "`";
+        Rid locLabel = makeMarkdownLabel(loc.c_str());
+        Rslot_set_fill(locLabel, 1.0f);
+        Rslot_set_valign(locLabel, R_VALIGN_CENTER);
+        Rwidget_add_child(top, locLabel);
+
+        Rid message = makeWrappedLabel(item.message.c_str());
+        Rlabel_set_color(message, palette::kText.r, palette::kText.g, palette::kText.b, 1.0f);
+        Rwidget_add_child(box, message);
     }
 }
 

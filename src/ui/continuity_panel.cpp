@@ -26,6 +26,18 @@ std::string formatClock(int64_t epochMs) {
     return buffer;
 }
 
+Rid makeInfoCard(Rid& outLabel, const char* eyebrowTitle, const char* initialText,
+                 Rgb border = palette::kBorder) {
+    Rid card = makeCard(10.0f, palette::kPanel, border, 9.0f, 0.85f);
+    Rid box = Rwidget_create(R_WIDGET_VBOX);
+    Rpanel_set_spacing(box, 4.0f);
+    Rwidget_add_child(card, box);
+    Rwidget_add_child(box, makeStyledLabel(eyebrowTitle, "eyebrow"));
+    outLabel = makeMarkdownLabel(initialText);
+    Rwidget_add_child(box, outLabel);
+    return card;
+}
+
 } // namespace
 
 ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
@@ -35,17 +47,19 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     , m_onCheckpoint(std::move(onCheckpoint))
     , m_onRestore(std::move(onRestore)) {
     m_root = Rwidget_create(R_WIDGET_VBOX);
-    Rpanel_set_spacing(m_root, 6.0f);
+    Rpanel_set_spacing(m_root, 8.0f);
     Rwidget_set_clipping(m_root, R_TRUE);
 
-    Rid headerRow = Rwidget_create(R_WIDGET_WRAP_BOX);
-    Rpanel_set_spacing(headerRow, 4.0f);
+    Rid headerRow = Rwidget_create(R_WIDGET_HBOX);
+    Rpanel_set_spacing(headerRow, 6.0f);
     Rwidget_add_child(m_root, headerRow);
 
-    Rid title = makeWrappedLabel("Continuity Notes Journal");
+    Rid title = makeSectionHeader("clock", "Notes Journal");
+    Rslot_set_fill(title, 1.0f);
     Rwidget_add_child(headerRow, title);
 
-    Rid refreshBtn = Rbutton_create("Refresh");
+    Rid refreshBtn = makeIconButton("refresh", "");
+    Rwidget_set_tooltip(refreshBtn, "Refresh continuity status");
     Rbutton_set_clicked_callback(refreshBtn, [](Rid, void* ud) {
         static_cast<ContinuityPanel*>(ud)->refresh();
     }, this);
@@ -55,7 +69,8 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     Rpanel_set_spacing(actionRow, 4.0f);
     Rwidget_add_child(m_root, actionRow);
 
-    Rid checkpointBtn = Rbutton_create("Checkpoint Now");
+    Rid checkpointBtn = makeIconButton("save", "Checkpoint Now");
+    Rbutton_set_style(checkpointBtn, R_BUTTON_PRIMARY);
     Rbutton_set_clicked_callback(checkpointBtn, [](Rid, void* ud) {
         auto* self = static_cast<ContinuityPanel*>(ud);
         if (self->m_onCheckpoint) {
@@ -65,7 +80,7 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     }, this);
     Rwidget_add_child(actionRow, checkpointBtn);
 
-    Rid restoreBtn = Rbutton_create("Restore Last Note");
+    Rid restoreBtn = makeIconButton("undo", "Restore Last Note");
     Rbutton_set_clicked_callback(restoreBtn, [](Rid, void* ud) {
         auto* self = static_cast<ContinuityPanel*>(ud);
         if (self->m_onRestore) {
@@ -81,24 +96,20 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     Rwidget_add_child(m_root, scrollBox);
 
     Rid content = Rwidget_create(R_WIDGET_VBOX);
-    Rpanel_set_spacing(content, 6.0f);
+    Rpanel_set_spacing(content, 8.0f);
     Rwidget_set_clipping(content, R_TRUE);
     Rwidget_add_child(scrollBox, content);
 
-    m_engineLabel = makeWrappedLabel("Engine: (resolving...)");
-    Rwidget_add_child(content, m_engineLabel);
-
-    m_noteLabel = makeWrappedLabel("Note: (waiting for the active Zep buffer)");
-    Rwidget_add_child(content, m_noteLabel);
-
-    m_storeLabel = makeWrappedLabel("Journal: (idle)");
-    Rwidget_add_child(content, m_storeLabel);
-
-    m_recoveredLabel = makeWrappedLabel("");
-    Rwidget_add_child(content, m_recoveredLabel);
-
-    m_policyLabel = makeWrappedLabel("");
-    Rwidget_add_child(content, m_policyLabel);
+    Rwidget_add_child(content, makeInfoCard(m_engineLabel, "ENGINE",
+                                            "`Resolving the Continuity engine...`"));
+    Rwidget_add_child(content, makeInfoCard(m_noteLabel, "ACTIVE NOTE",
+                                            "`Waiting for the active Zep buffer...`"));
+    Rwidget_add_child(content, makeInfoCard(m_storeLabel, "JOURNAL",
+                                            "`Idle`", palette::kFrost));
+    Rwidget_add_child(content, makeInfoCard(m_recoveredLabel, "CRASH RECOVERY",
+                                            "", palette::kWarning));
+    Rwidget_add_child(content, makeInfoCard(m_policyLabel, "CHECKPOINT POLICY",
+                                            "", palette::kGoldDim));
 
     refresh();
 }
@@ -106,61 +117,63 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
 void ContinuityPanel::refresh() {
     const ContinuityStatus st = m_bridge.status();
     if (!st.enabled) {
-        Rlabel_set_text(m_engineLabel, "Engine: disabled in hela.toml ([continuity] enabled = false)");
-        Rlabel_set_text(m_noteLabel, "Note: (journaling off)");
-        Rlabel_set_text(m_storeLabel, "Journal: (journaling off)");
-        Rlabel_set_text(m_recoveredLabel, "");
-        Rlabel_set_text(m_policyLabel, "");
+        Rlabel_set_text(m_engineLabel, "`Disabled in hela.toml ([continuity] enabled = false)`");
+        Rlabel_set_text(m_noteLabel, "`Journaling is off`");
+        Rlabel_set_text(m_storeLabel, "`Journaling is off`");
+        Rlabel_set_text(m_recoveredLabel, "`No recovery pending`");
+        Rlabel_set_text(m_policyLabel, "`Journaling disabled`");
         return;
     }
 
     std::string engineLine;
     if (st.engineAvailable) {
-        engineLine = "Engine: Continuity " + st.engineVersion + "  ·  " + st.libraryPath;
+        engineLine = "**Continuity " + mdEscape(st.engineVersion) + "**  \xe2\x80\xa2  `" +
+                     mdEscape(st.libraryPath) + "`";
     } else {
-        engineLine = "Engine: unavailable — " + st.loadError;
+        engineLine = "**Unavailable**  \xe2\x80\x94  " + mdEscape(st.loadError);
     }
     Rlabel_set_text(m_engineLabel, engineLine.c_str());
 
     std::string noteLine;
     if (st.noteActive) {
-        noteLine = "Note: " + st.noteName + "  ·  revision " + std::to_string(st.revision) +
-                   "  ·  patches " + std::to_string(st.patchCount) +
-                   "  ·  resets " + std::to_string(st.resetCount);
+        noteLine = "**" + mdEscape(st.noteName) + "**  \xe2\x80\xa2  revision **" +
+                   std::to_string(st.revision) + "**  \xe2\x80\xa2  patches **" +
+                   std::to_string(st.patchCount) + "**  \xe2\x80\xa2  resets **" +
+                   std::to_string(st.resetCount) + "**";
         if (st.resyncCount > 0) {
-            noteLine += "  ·  resyncs " + std::to_string(st.resyncCount);
+            noteLine += "  \xe2\x80\xa2  resyncs **" + std::to_string(st.resyncCount) + "**";
         }
         if (st.caretValid) {
-            noteLine += "  ·  caret " + std::to_string(st.caretLine) + ":" +
-                        std::to_string(st.caretByteInLine);
+            noteLine += "  \xe2\x80\xa2  caret `" + std::to_string(st.caretLine) + ":" +
+                        std::to_string(st.caretByteInLine) + "`";
         }
     } else {
-        noteLine = "Note: (waiting for the active Zep buffer)";
+        noteLine = "`Waiting for the active Zep buffer...`";
     }
     Rlabel_set_text(m_noteLabel, noteLine.c_str());
 
-    std::string storeLine = "Journal: " + std::to_string(st.journalEntries) +
-                            " pending entries  ·  last checkpoint " +
-                            formatClock(st.lastCheckpointMs) + "\n         dir " +
-                            st.storeDirectory;
+    std::string storeLine = "**" + std::to_string(st.journalEntries) +
+                            "** pending entries  \xe2\x80\xa2  last checkpoint `" +
+                            formatClock(st.lastCheckpointMs) + "`\n\n`" +
+                            mdEscape(st.storeDirectory) + "`";
     if (!st.lastError.empty()) {
-        storeLine += "\n         last error: " + st.lastError;
+        storeLine += "\n\n**Last error:** " + mdEscape(st.lastError);
     }
     Rlabel_set_text(m_storeLabel, storeLine.c_str());
 
     if (st.hasPendingRecovery) {
-        const std::string recovered = "Recovered note: '" + st.recoveredNote + "'  ·  revision " +
-                                      std::to_string(st.recoveredRevision) + "  ·  " +
+        const std::string recovered = "Recovered note **'" + mdEscape(st.recoveredNote) + "'**  \xe2\x80\xa2  revision **" +
+                                      std::to_string(st.recoveredRevision) + "**  \xe2\x80\xa2  **" +
                                       std::to_string(st.recoveredBytes) +
-                                      " bytes — press Restore Last Note";
+                                      " bytes** \xe2\x80\x94 press **Restore Last Note**";
         Rlabel_set_text(m_recoveredLabel, recovered.c_str());
     } else {
-        Rlabel_set_text(m_recoveredLabel, "");
+        Rlabel_set_text(m_recoveredLabel, "`No recovered note pending`");
     }
 
-    const std::string policy = "Checkpoint cadence: every " +
+    const std::string policy = "Checkpoint cadence: every **" +
                                std::to_string(st.checkpointIntervalMs) +
-                               " ms  ·  storage owned by Hela (snapshot + journal)";
+                               " ms**  \xe2\x80\xa2  storage owned by Hela (snapshot + journal)";
     Rlabel_set_text(m_policyLabel, policy.c_str());
 }
 

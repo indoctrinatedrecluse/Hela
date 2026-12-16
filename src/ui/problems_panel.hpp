@@ -22,8 +22,9 @@ public:
     void invalidate() { m_lastKey.clear(); }
 
     /// Refreshes the list for the active file; cheap when nothing changed.
-    void refresh(const lsp::LspClient& lsp, const std::filesystem::path& activePath,
-                 bool lspRunning, const std::string& lspNote);
+    void refresh(const std::vector<lsp::Diagnostic>& diagnostics,
+                 const std::filesystem::path& activePath, bool lspRunning,
+                 const std::string& lspNote, const std::string& serverName = {});
 
 private:
     static void onRefreshClicked(Rid button, void* userData);

@@ -15,6 +15,7 @@ struct RuleClaim {
     std::string lspLanguageId;
     std::vector<std::string> compilers;
     std::vector<std::string> tools;
+    std::vector<std::string> lspServers;
     int priority = 0;
     int specificity = 0; // higher = more specific (exact filename > longer suffix)
 };

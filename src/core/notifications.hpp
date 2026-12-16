@@ -85,6 +85,11 @@ public:
     std::vector<NotificationEntry> snapshot() const;
     NotificationCounts counts() const;
 
+    /// Removes one entry by sequence number. Returns true when an entry was removed.
+    bool dismiss(uint64_t sequence);
+    /// Removes every entry with the given severity and returns the count removed.
+    size_t clearBySeverity(NotificationSeverity severity);
+
     /// Clears the journal (the UI treats this as a change).
     void clear();
 

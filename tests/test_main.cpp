@@ -8,31 +8,38 @@
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "core/notifications.hpp"
+#include "editor/search_engine.hpp"
+#include "editor/snippet_engine.hpp"
 #include "extensions/compiler_detector.hpp"
 #include "extensions/conflict_resolver.hpp"
 #include "extensions/extension_manager.hpp"
 #include "git/git_service.hpp"
 #include "lsp/json_rpc.hpp"
 #include "lsp/lsp_client.hpp"
+#include "lsp/lsp_manager.hpp"
 #include "lsp/lsp_transport.hpp"
 #include "script/lua_host.hpp"
 #include "search/fuzzy_matcher.hpp"
 #include "search/project_search.hpp"
 #include "search/workspace_index.hpp"
+#include "syntax/syntax_profiles.hpp"
 #include "syntax/tree_sitter_session.hpp"
 #include "ui/pane_splitter.hpp"
+#include "ui/pantheon_data.hpp"
 
 #include <vterm.h>
 #include <zep/buffer.h>
 #include <zep/display.h>
 #include <zep/editor.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -1072,6 +1079,612 @@ TEST_CASE("ExtensionManager resolves manifests, conflicts, duplicates and toggle
     REQUIRE(acmeLanguage->status.find("missing compiler") != std::string::npos);
     REQUIRE(acmeLanguage->status.find("hela_missing_compiler") != std::string::npos);
     REQUIRE_FALSE(manager.compilerForLanguage("acme").has_value());
+
+    manager.shutdown();
+    fs::remove_all(root);
+}
+
+TEST_CASE("Search engine handles literal, whole-word, regex and replacements", "[editor]") {
+    using namespace hela::editor;
+
+    const std::string text = "Alpha alpha alphabet ALPHA\nalpha_1\n";
+    SearchOptions opts;
+    REQUIRE(findMatches(text, "alpha", opts).size() == 5);
+
+    SearchOptions caseSensitive;
+    caseSensitive.caseSensitive = true;
+    REQUIRE(findMatches(text, "alpha", caseSensitive).size() == 3);
+
+    SearchOptions wholeWord;
+    wholeWord.wholeWord = true;
+    const auto wholeMatches = findMatches(text, "alpha", wholeWord);
+    REQUIRE(wholeMatches.size() == 3);
+    for (const auto& match : wholeMatches) {
+        REQUIRE((match.start == 0 || match.start == 6 || match.start == 21));
+    }
+
+    caseSensitive.wholeWord = true;
+    const auto exactWord = findMatches(text, "alpha", caseSensitive);
+    REQUIRE(exactWord.size() == 1);
+    REQUIRE(exactWord.front().start == 6);
+
+    std::string replaced = text;
+    size_t count = 0;
+    REQUIRE(replaceAll(replaced, "alpha", "omega", wholeWord, &count) == 3);
+    REQUIRE(count == 3);
+    REQUIRE(replaced.find("Alpha") == std::string::npos);
+    REQUIRE(replaced.find("omega omega alphabet omega\nalpha_1") != std::string::npos);
+
+    const std::string emails = "a@b c@d";
+    SearchOptions regexOpts;
+    regexOpts.useRegex = true;
+    const auto emailMatches = findMatches(emails, "(\\w+)@(\\w+)", regexOpts);
+    REQUIRE(emailMatches.size() == 2);
+    REQUIRE(emailMatches[0].start == 0);
+    REQUIRE(emailMatches[0].length == 3);
+    const auto replacedStrings = replacementStrings(emails, "(\\w+)@(\\w+)", "$2:$1", regexOpts);
+    REQUIRE(replacedStrings.size() == 2);
+    REQUIRE(replacedStrings[0] == "b:a");
+    REQUIRE(replacedStrings[1] == "d:c");
+    std::string regexOut = emails;
+    REQUIRE(replaceAll(regexOut, "(\\w+)@(\\w+)", "$2:$1", regexOpts, &count) == 2);
+    REQUIRE(regexOut == "b:a d:c");
+
+    std::string invalidError;
+    REQUIRE_FALSE(validateRegex("(unclosed", &invalidError));
+    REQUIRE_FALSE(invalidError.empty());
+    REQUIRE(findMatches("abc", "(unclosed", regexOpts).empty());
+
+    const std::string lines = "one\ntwo\nthree";
+    REQUIRE(offsetForLineColumn(lines, 2, 2) == 5);
+    int line = 0;
+    int column = 0;
+    lineColumnForOffset(lines, 5, &line, &column);
+    REQUIRE(line == 2);
+    REQUIRE(column == 2);
+    REQUIRE(offsetForLineColumn(lines, 99, 1) == 8); // clamps to the start of the last line
+}
+
+TEST_CASE("Pantheon data covers the nine realms, deities and timeline", "[pantheon]") {
+    using namespace hela::ui::pantheon;
+
+    const auto& realmList = realms();
+    const auto& deityList = deities();
+    const auto& events = timeline();
+
+    REQUIRE(realmList.size() == 9);
+    REQUIRE(deityList.size() >= 20);
+    REQUIRE(events.size() >= 6);
+
+    const char* expectedRealms[] = {
+        "Asgard", "Alfheim", "Vanaheim", "Midgard", "Jotunheim",
+        "Svartalfheim", "Niflheim", "Muspelheim", "Helheim"};
+    for (const char* expected : expectedRealms) {
+        bool found = false;
+        for (const auto& realm : realmList) {
+            if (realm.name == expected) {
+                found = true;
+                REQUIRE_FALSE(realm.ruler.empty());
+                REQUIRE_FALSE(realm.description.empty());
+                REQUIRE_FALSE(realm.deityIds.empty());
+                for (const auto& id : realm.deityIds) {
+                    REQUIRE(findDeity(id) != nullptr);
+                }
+                break;
+            }
+        }
+        REQUIRE(found);
+    }
+
+    std::set<std::string> ids;
+    for (const auto& deity : deityList) {
+        REQUIRE_FALSE(deity.id.empty());
+        REQUIRE_FALSE(deity.name.empty());
+        REQUIRE_FALSE(deity.epithet.empty());
+        REQUIRE_FALSE(deity.lore.empty());
+        REQUIRE(findRealm(deity.realmId) != nullptr);
+        REQUIRE(deity.portrait.rune >= 0);
+        REQUIRE(deity.portrait.rune < 16);
+        REQUIRE(ids.insert(deity.id).second);
+    }
+
+    const Deity* hela = findDeity("hela");
+    REQUIRE(hela != nullptr);
+    REQUIRE(hela->name == "Hela");
+    REQUIRE(hela->lore.find("Loki") != std::string::npos);
+    REQUIRE(hela->lore.find("Helheim") != std::string::npos);
+    REQUIRE(hela->portrait.halfDead);
+
+    const Realm* helheim = findRealm("helheim");
+    REQUIRE(helheim != nullptr);
+    REQUIRE(helheim->ruler == "Hela");
+    REQUIRE(std::string(sourcesMarkdown()).find("Prose Edda") != std::string::npos);
+}
+
+TEST_CASE("Snippet engine expands placeholders, choices, variables and placement",
+          "[editor][snippets]") {
+    using namespace hela::editor;
+
+    SnippetContext context;
+    context.filename = "C:/work/project/main.rs";
+    context.directory = "C:/work/project";
+    context.clipboard = "clip";
+
+    auto expanded = expandSnippet("if (${1:value}) {\n    ${2:body}\n}\n$0", context);
+    REQUIRE(expanded.text == "if (value) {\n    body\n}\n");
+    REQUIRE(expanded.placement.hasSelection);
+    REQUIRE(expanded.placement.cursorStart == 4);
+    REQUIRE(expanded.placement.cursorEnd == 9);
+    REQUIRE(expanded.text.substr(expanded.placement.cursorStart,
+                                 expanded.placement.cursorEnd - expanded.placement.cursorStart) ==
+            "value");
+
+    auto choice = expandSnippet("${1|public,private|}", context);
+    REQUIRE(choice.text == "public");
+    REQUIRE(choice.placement.hasSelection);
+
+    auto vars = expandSnippet("${TM_FILENAME}|${TM_FILENAME_BASE}|${CLIPBOARD}", context);
+    REQUIRE(vars.text == "main.rs|main|clip");
+
+    auto escaped = expandSnippet(R"(VALUES (\$1, \$2))", context);
+    REQUIRE(escaped.text == "VALUES ($1, $2)");
+
+    auto dollar = expandSnippet("$${1:name}", context);
+    REQUIRE(dollar.text == "$name");
+    REQUIRE(dollar.placement.hasSelection);
+    REQUIRE(dollar.placement.cursorStart == 1);
+    REQUIRE(dollar.placement.cursorEnd == 5);
+
+    auto final = expandSnippet("hello$0 world", context);
+    REQUIRE(final.text == "hello world");
+    REQUIRE_FALSE(final.placement.hasSelection);
+    REQUIRE(final.placement.cursorStart == 5);
+
+    auto nested = expandSnippet("${1:foo ${2:bar}}", context);
+    REQUIRE(nested.text == "foo bar");
+    REQUIRE(nested.placement.cursorStart == 0);
+    REQUIRE(nested.placement.cursorEnd == 7);
+}
+
+TEST_CASE("Syntax profiles lex keywords, comments, strings and markup", "[syntax][profiles]") {
+    using namespace hela::syntax;
+
+    const auto spanFor = [](const std::vector<SyntaxSpan>& spans, std::string_view text,
+                            std::string_view needle) -> const SyntaxSpan* {
+        const size_t pos = text.find(needle);
+        if (pos == std::string_view::npos) {
+            return nullptr;
+        }
+        for (const auto& span : spans) {
+            if (span.start <= pos && span.end >= pos + needle.size()) {
+                return &span;
+            }
+        }
+        return nullptr;
+    };
+
+    const SyntaxProfile* cpp = profileById("cpp");
+    REQUIRE(cpp != nullptr);
+    const std::string cppSource = "int main() { // hi\n\"str\" 0x1F return 0; }";
+    const auto cppSpans = lexSource(*cpp, cppSource);
+    REQUIRE(spanFor(cppSpans, cppSource, "int") != nullptr);
+    REQUIRE(spanFor(cppSpans, cppSource, "int")->cls == SyntaxClass::Keyword);
+    REQUIRE(spanFor(cppSpans, cppSource, "main")->cls == SyntaxClass::Function);
+    REQUIRE(spanFor(cppSpans, cppSource, "// hi")->cls == SyntaxClass::Comment);
+    REQUIRE(spanFor(cppSpans, cppSource, "\"str\"")->cls == SyntaxClass::String);
+    REQUIRE(spanFor(cppSpans, cppSource, "0x1F")->cls == SyntaxClass::Number);
+    REQUIRE(spanFor(cppSpans, cppSource, "return")->cls == SyntaxClass::Keyword);
+
+    const SyntaxProfile* python = profileById("python");
+    REQUIRE(python != nullptr);
+    const std::string pySource = "# comment\n@decorator\ndef foo(x):\n    return \"hi\" 42";
+    const auto pySpans = lexSource(*python, pySource);
+    REQUIRE(spanFor(pySpans, pySource, "# comment")->cls == SyntaxClass::Comment);
+    REQUIRE(spanFor(pySpans, pySource, "@decorator")->cls == SyntaxClass::Decorator);
+    REQUIRE(spanFor(pySpans, pySource, "def")->cls == SyntaxClass::Keyword);
+    REQUIRE(spanFor(pySpans, pySource, "foo")->cls == SyntaxClass::Function);
+    REQUIRE(spanFor(pySpans, pySource, "\"hi\"")->cls == SyntaxClass::String);
+    REQUIRE(spanFor(pySpans, pySource, "42")->cls == SyntaxClass::Number);
+
+    const SyntaxProfile* rust = profileById("rust");
+    REQUIRE(rust != nullptr);
+    const std::string rustSource = "#[derive(Debug)]\nfn main() { let s = \"x\"; } // done";
+    const auto rustSpans = lexSource(*rust, rustSource);
+    REQUIRE(spanFor(rustSpans, rustSource, "#[derive(Debug)]")->cls == SyntaxClass::Decorator);
+    REQUIRE(spanFor(rustSpans, rustSource, "fn")->cls == SyntaxClass::Keyword);
+    REQUIRE(spanFor(rustSpans, rustSource, "\"x\"")->cls == SyntaxClass::String);
+    REQUIRE(spanFor(rustSpans, rustSource, "// done")->cls == SyntaxClass::Comment);
+
+    const SyntaxProfile* html = profileById("html");
+    REQUIRE(html != nullptr);
+    const std::string htmlSource = "<div class=\"gold\">Text</div>";
+    const auto htmlSpans = lexSource(*html, htmlSource);
+    REQUIRE(spanFor(htmlSpans, htmlSource, "div")->cls == SyntaxClass::Tag);
+    REQUIRE(spanFor(htmlSpans, htmlSource, "class")->cls == SyntaxClass::Attribute);
+    REQUIRE(spanFor(htmlSpans, htmlSource, "\"gold\"")->cls == SyntaxClass::String);
+
+    const SyntaxProfile* markdown = profileById("markdown");
+    REQUIRE(markdown != nullptr);
+    const std::string mdSource = "# Title\n\n`code` and [link](url)\n";
+    const auto mdSpans = lexSource(*markdown, mdSource);
+    REQUIRE(spanFor(mdSpans, mdSource, "# Title")->cls == SyntaxClass::Keyword);
+    REQUIRE(spanFor(mdSpans, mdSource, "`code`")->cls == SyntaxClass::String);
+
+    const SyntaxProfile* yaml = profileById("yaml");
+    REQUIRE(yaml != nullptr);
+    const std::string yamlSource = "enabled: true\nname: \"hela\"\n";
+    const auto yamlSpans = lexSource(*yaml, yamlSource);
+    REQUIRE(spanFor(yamlSpans, yamlSource, "enabled")->cls == SyntaxClass::Attribute);
+    REQUIRE(spanFor(yamlSpans, yamlSource, "true")->cls == SyntaxClass::Keyword);
+    REQUIRE(spanFor(yamlSpans, yamlSource, "\"hela\"")->cls == SyntaxClass::String);
+
+    const char* requiredProfiles[] = {
+        "cpp", "csharp", "java", "javascript", "typescript", "python", "rust", "go", "elixir",
+        "dart", "kotlin", "swift", "ruby", "php", "erlang", "scala", "fsharp", "vb", "objectivec",
+        "lua", "r", "julia", "haskell", "clojure", "ocaml", "perl", "zig", "nim", "crystal",
+        "pascal", "fortran", "cobol", "assembly", "groovy", "powershell", "batch", "sql", "shell",
+        "html", "css", "json", "yaml", "toml", "xml", "markdown", "docker", "makefile", "cmake",
+        "terraform", "graphql", "protobuf", "solidity", "nix", "gdscript", "prisma", "razor",
+        "vue", "svelte", "astro", "qml"};
+    for (const char* id : requiredProfiles) {
+        REQUIRE(profileById(id) != nullptr);
+    }
+    REQUIRE(profileIds().size() >= 50);
+}
+
+TEST_CASE("LspManager parses completions and converts UTF-16 positions", "[lsp][manager]") {
+    using namespace hela::lsp;
+
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", 1},
+        {"result", {
+            {"isIncomplete", false},
+            {"items", {
+                {{"label", "print"}, {"kind", 3}, {"detail", "builtin"},
+                 {"insertText", "print(${1:value})"}, {"insertTextFormat", 2}},
+                {{"label", "println"}, {"insertText", "println!"}, {"insertTextFormat", 1}},
+                {{"label", "sum"}, {"textEdit", {
+                    {"range", {{"start", {{"line", 0}, {"character", 0}}},
+                               {"end", {{"line", 0}, {"character", 3}}}}},
+                    {"newText", "sum"}}}},
+                {{"label", "print"}, {"insertText", "print(${1:value})"}, {"insertTextFormat", 2}}
+            }}
+        }}
+    };
+    const auto items = LspManager::parseCompletionResponse(response);
+    REQUIRE(items.size() == 3);
+    REQUIRE(items[0].label == "print");
+    REQUIRE(items[0].isSnippet);
+    REQUIRE(items[0].insertText == "print(${1:value})");
+    REQUIRE_FALSE(items[1].isSnippet);
+    REQUIRE(items[2].startLine == 0);
+    REQUIRE(items[2].startCharacter == 0);
+    REQUIRE(items[2].endLine == 0);
+    REQUIRE(items[2].endCharacter == 3);
+    REQUIRE(items[2].insertText == "sum");
+
+    nlohmann::json arrayResponse;
+    arrayResponse["result"] = nlohmann::json::array(
+        {nlohmann::json{{"label", "alpha"}}, nlohmann::json{{"label", "beta"}}});
+    REQUIRE(LspManager::parseCompletionResponse(arrayResponse).size() == 2);
+
+    const std::string text = "ab\ncd\n";
+    REQUIRE(LspManager::byteOffsetForPosition(text, 0, 0) == 0);
+    REQUIRE(LspManager::byteOffsetForPosition(text, 0, 2) == 2);
+    REQUIRE(LspManager::byteOffsetForPosition(text, 1, 0) == 3);
+    REQUIRE(LspManager::byteOffsetForPosition(text, 1, 1) == 4);
+    const std::string emoji = "\xF0\x9F\x98\x80x";
+    REQUIRE(LspManager::byteOffsetForPosition(emoji, 0, 2) == 4);
+    REQUIRE(LspManager::byteOffsetForPosition(emoji, 0, 3) == 5);
+}
+
+TEST_CASE("NotificationManager dismisses entries and clears severities", "[notifications]") {
+    using hela::NotificationSeverity;
+    auto& nm = hela::notifications();
+    nm.clear();
+    const uint64_t first = nm.post(NotificationSeverity::Info, "Extensions", "Loaded");
+    const uint64_t second = nm.post(NotificationSeverity::Missing, "LSP", "clangd not found");
+    nm.post(NotificationSeverity::Missing, "LSP", "gopls not found");
+    nm.post(NotificationSeverity::Warning, "Extensions", "Conflict");
+    REQUIRE(nm.counts().total == 4);
+
+    REQUIRE(nm.dismiss(first));
+    REQUIRE_FALSE(nm.dismiss(999999));
+    REQUIRE(nm.counts().total == 3);
+    REQUIRE(nm.snapshot().front().sequence == second);
+
+    const size_t removed = nm.clearBySeverity(NotificationSeverity::Missing);
+    REQUIRE(removed == 2);
+    REQUIRE(nm.counts().total == 1);
+    REQUIRE(nm.counts().missing == 0);
+    REQUIRE(nm.counts().unseen <= 1);
+    nm.clear();
+}
+
+TEST_CASE("CompilerDetector catalog exposes language servers, runtimes and tools",
+          "[extensions][compilers]") {
+    using namespace hela::ext;
+
+    CompilerDetector detector;
+    detector.refresh(false);
+    const auto results = detector.results();
+    REQUIRE(results.size() >= 100);
+
+    const auto clangd = detector.find("clangd");
+    REQUIRE(clangd.has_value());
+    REQUIRE(clangd->kind == "lsp");
+    REQUIRE(clangd->language == "cpp");
+
+    const auto pyright = detector.find("pyright-langserver");
+    REQUIRE(pyright.has_value());
+    REQUIRE(pyright->kind == "lsp");
+    REQUIRE(std::find(pyright->args.begin(), pyright->args.end(), "--stdio") !=
+            pyright->args.end());
+
+    const auto dotnet = detector.find("dotnet");
+    REQUIRE(dotnet.has_value());
+    REQUIRE(dotnet->kind == "compiler");
+    for (const char* lang : {"csharp", "fsharp", "vb", "razor"}) {
+        REQUIRE(std::find(dotnet->languages.begin(), dotnet->languages.end(), lang) !=
+                dotnet->languages.end());
+    }
+
+    const auto docker = detector.find("docker");
+    REQUIRE(docker.has_value());
+    REQUIRE(docker->kind == "tool");
+
+    const auto rails = detector.find("rails");
+    REQUIRE(rails.has_value());
+    REQUIRE(rails->kind == "build");
+
+    for (const auto& info : results) {
+        REQUIRE_FALSE(info.id.empty());
+        REQUIRE_FALSE(info.language.empty());
+        REQUIRE_FALSE(info.kind.empty());
+        REQUIRE((info.available == !info.executable.empty()));
+    }
+}
+
+TEST_CASE("Built-in extensions register languages, LSP servers and snippets",
+          "[extensions][catalog]") {
+    namespace fs = std::filesystem;
+    using namespace hela::ext;
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path root = fs::temp_directory_path() /
+                          ("hela-ext-catalog-" + std::to_string(static_cast<long long>(stamp)));
+    fs::create_directories(root);
+    {
+        std::ofstream out(root / "package.json", std::ios::binary);
+        out << R"({"dependencies":{"react":"^18.2.0","vue":"^3.4.0","@angular/core":"^17.0.0"}})";
+    }
+
+    hela::HelaConfig config;
+    config.extensionsEnabled = true;
+    config.compilerScanEnabled = false;
+    ExtensionManager manager;
+    manager.init(config, root);
+    manager.drainUi();
+
+    REQUIRE(manager.languages().size() >= 50);
+    REQUIRE(manager.extensions().size() >= 100);
+    REQUIRE(manager.allSnippets().size() >= 250);
+    REQUIRE(manager.conflicts().empty());
+
+    const auto expectLanguage = [&manager](const std::string& file, const std::string& language) {
+        const auto rule = manager.languageForFilename(file);
+        REQUIRE(rule.has_value());
+        REQUIRE(rule->languageId == language);
+    };
+    expectLanguage("main.cpp", "cpp");
+    expectLanguage("Program.cs", "csharp");
+    expectLanguage("Main.java", "java");
+    expectLanguage("app.jsx", "javascript");
+    expectLanguage("app.tsx", "typescript");
+    expectLanguage("main.py", "python");
+    expectLanguage("main.rs", "rust");
+    expectLanguage("main.go", "go");
+    expectLanguage("app.ex", "elixir");
+    expectLanguage("main.dart", "dart");
+    expectLanguage("Main.kt", "kotlin");
+    expectLanguage("App.swift", "swift");
+    expectLanguage("app.rb", "ruby");
+    expectLanguage("index.php", "php");
+    expectLanguage("main.lua", "lua");
+    expectLanguage("main.zig", "zig");
+    expectLanguage("counter.sql", "sql");
+    expectLanguage("run.sh", "shell");
+    expectLanguage("index.html", "html");
+    expectLanguage("style.scss", "css");
+    expectLanguage("data.json", "json");
+    expectLanguage("config.yaml", "yaml");
+    expectLanguage("Cargo.toml", "toml");
+    expectLanguage("notes.md", "markdown");
+    expectLanguage("Dockerfile", "docker");
+    expectLanguage("Makefile", "makefile");
+    expectLanguage("CMakeLists.txt", "cmake");
+    expectLanguage("main.tf", "terraform");
+    expectLanguage("schema.proto", "protobuf");
+    expectLanguage("query.graphql", "graphql");
+    expectLanguage("Token.sol", "solidity");
+    expectLanguage("flake.nix", "nix");
+    expectLanguage("player.gd", "gdscript");
+    expectLanguage("Page.razor", "razor");
+    expectLanguage("View.qml", "qml");
+    expectLanguage("schema.prisma", "prisma");
+    expectLanguage("App.vue", "vue");
+    expectLanguage("Widget.svelte", "svelte");
+    expectLanguage("Page.astro", "astro");
+
+    const auto hasSnippet = [&manager](const std::string& language, const std::string& prefix) {
+        for (const auto& def : manager.snippetsForLanguage(language)) {
+            if (def.prefix == prefix) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE(hasSnippet("cpp", "main"));
+    REQUIRE(hasSnippet("python", "def"));
+    REQUIRE(hasSnippet("rust", "test"));
+    REQUIRE(hasSnippet("go", "http"));
+    REQUIRE(hasSnippet("elixir", "defmodule"));
+    REQUIRE(hasSnippet("dart", "stless"));
+    REQUIRE(hasSnippet("csharp", "async"));
+    REQUIRE(hasSnippet("javascript", "usestate"));
+    REQUIRE(hasSnippet("typescript", "rfc"));
+    REQUIRE(hasSnippet("vue", "sfc"));
+    REQUIRE(hasSnippet("sql", "select"));
+
+    const auto hasLsp = [&manager](const std::string& language, const std::string& id) {
+        for (const auto& server : manager.lspServersForLanguage(language)) {
+            if (server.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE(hasLsp("cpp", "clangd"));
+    REQUIRE(hasLsp("python", "pylsp"));
+    REQUIRE(hasLsp("typescript", "typescript-language-server"));
+    REQUIRE(hasLsp("rust", "rust-analyzer"));
+    REQUIRE(hasLsp("go", "gopls"));
+    REQUIRE(hasLsp("csharp", "omnisharp"));
+    REQUIRE(hasLsp("java", "jdtls"));
+    REQUIRE(hasLsp("elixir", "elixir-ls"));
+    REQUIRE(hasLsp("vue", "vue-language-server"));
+
+    const auto mappings = manager.syntaxMappings();
+    const auto hasMapping = [&mappings](const std::string& pattern, const std::string& grammar) {
+        for (const auto& mapping : mappings) {
+            if (mapping.pattern == pattern && mapping.grammar == grammar) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE(hasMapping(".cs", "csharp"));
+    REQUIRE(hasMapping(".tsx", "typescript"));
+    REQUIRE(hasMapping(".vue", "vue"));
+    REQUIRE(hasMapping("dockerfile", "docker"));
+    REQUIRE(hasMapping("cmakelists.txt", "cmake"));
+
+    REQUIRE(manager.extensionDetected("hela.react"));
+    REQUIRE(manager.extensionDetected("hela.angular"));
+    REQUIRE(manager.extensionDetected("hela.vue"));
+
+    REQUIRE(manager.setExtensionEnabled("hela.react", false));
+    manager.drainUi();
+    REQUIRE_FALSE(hasSnippet("javascript", "usestate"));
+    REQUIRE(manager.setExtensionEnabled("hela.react", true));
+    manager.drainUi();
+    REQUIRE(hasSnippet("javascript", "usestate"));
+
+    REQUIRE(manager.setExtensionEnabled("hela.rust", false));
+    manager.drainUi();
+    REQUIRE_FALSE(manager.languageForFilename("main.rs").has_value());
+    REQUIRE(manager.setExtensionEnabled("hela.rust", true));
+    manager.drainUi();
+    REQUIRE(manager.languageForFilename("main.rs").has_value());
+
+    manager.shutdown();
+    fs::remove_all(root);
+}
+
+TEST_CASE("Framework packs detect project markers across ecosystems", "[extensions][frameworks]") {
+    namespace fs = std::filesystem;
+    using namespace hela::ext;
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path root = fs::temp_directory_path() /
+                          ("hela-ext-frameworks-" + std::to_string(static_cast<long long>(stamp)));
+    fs::create_directories(root / ".github" / "workflows");
+    const auto write = [&root](const std::string& rel, const std::string& content) {
+        std::ofstream out(root / rel, std::ios::binary);
+        out << content;
+    };
+    write("package.json",
+          R"({"dependencies":{"react":"18","vue":"3","@angular/core":"17","next":"14","express":"4",)"
+          R"("fastify":"4","@nestjs/core":"10","tailwindcss":"3","bootstrap":"5","electron":"30","react-native":"0.74"}})");
+    write("next.config.js", "module.exports = {};");
+    write("nuxt.config.ts", "export default {};");
+    write("svelte.config.js", "export default {};");
+    write("astro.config.mjs", "export default {};");
+    write("vite.config.ts", "export default {};");
+    write("ionic.config.json", "{}");
+    write("requirements.txt", "flask\nfastapi\ndjango\ncelery\nsqlalchemy\npytest\n");
+    write("go.mod",
+          "module app\nrequire github.com/gin-gonic/gin v1\nrequire github.com/labstack/echo/v4 v4\n"
+          "require github.com/gofiber/fiber/v2 v2\nrequire github.com/go-chi/chi/v5 v5\n"
+          "require google.golang.org/grpc v1\n");
+    write("Cargo.toml",
+          "[dependencies]\naxum = \"0.7\"\nactix-web = \"4\"\nrocket = \"0.5\"\n"
+          "tokio = \"1\"\ntauri = \"1\"\n");
+    write("pom.xml", "<project>spring-boot quarkus micronaut</project>");
+    write("pubspec.yaml", "name: app\ndependencies:\n  flutter:\n    sdk: flutter\n");
+    write("composer.json", R"({"require":{"laravel/framework":"11","symfony/framework-bundle":"7"}})");
+    write("Gemfile", "gem \"rails\"");
+    write("mix.exs", "defp deps do [:phoenix] end");
+    write("Chart.yaml", "apiVersion: v2\nname: app");
+    write("ansible.cfg", "[defaults]");
+    write(".github/workflows/ci.yml", "name: CI");
+    write("app.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><UseMaui>true</UseMaui></PropertyGroup></Project>");
+    write("Counter.razor", "<div>@code { }</div>");
+    write("AndroidManifest.xml", "<manifest />");
+    write("service.proto", "syntax = \"proto3\";");
+    write("foundry.toml", "[profile.default]");
+    write("hardhat.config.ts", "export default {};");
+    write("app.pro", "SOURCES += main.cpp");
+    write("view.qml", "import QtQuick");
+    write("Game.uproject", "{}");
+    write("docker-compose.yml", "services:\n  db:\n    image: postgres:16\n");
+    write("App.swift", "import SwiftUI");
+
+    hela::HelaConfig config;
+    config.extensionsEnabled = true;
+    config.compilerScanEnabled = false;
+    ExtensionManager manager;
+    manager.init(config, root);
+    manager.drainUi();
+
+    const char* expected[] = {
+        "hela.react", "hela.angular", "hela.vue", "hela.svelte", "hela.astro", "hela.nextjs",
+        "hela.nuxt", "hela.vite", "hela.tailwind", "hela.bootstrap", "hela.electron",
+        "hela.reactnative", "hela.ionic", "hela.node", "hela.express", "hela.fastify",
+        "hela.nestjs", "hela.django", "hela.flask", "hela.fastapi", "hela.celery",
+        "hela.sqlalchemy", "hela.pytest", "hela.gin", "hela.echo", "hela.fiber", "hela.chi",
+        "hela.grpc", "hela.axum", "hela.actix", "hela.rocket", "hela.tokio", "hela.tauri",
+        "hela.dotnet", "hela.aspnet", "hela.blazor", "hela.maui", "hela.spring", "hela.quarkus",
+        "hela.micronaut", "hela.android", "hela.flutter", "hela.swiftui", "hela.rails",
+        "hela.laravel", "hela.symfony", "hela.phoenix", "hela.kubernetes", "hela.ansible",
+        "hela.githubactions", "hela.foundry", "hela.hardhat", "hela.qt", "hela.unreal",
+        "hela.postgres"};
+    for (const char* id : expected) {
+        if (!manager.extensionDetected(id)) {
+            FAIL("expected framework detection: " << id);
+        }
+    }
+
+    // Detected framework snippets join their host language; absent ones stay out.
+    const auto hasSnippet = [&manager](const std::string& language, const std::string& prefix) {
+        for (const auto& def : manager.snippetsForLanguage(language)) {
+            if (def.prefix == prefix) {
+                return true;
+            }
+        }
+        return false;
+    };
+    REQUIRE(hasSnippet("javascript", "usestate"));
+    REQUIRE(hasSnippet("typescript", "controller"));
+    REQUIRE(hasSnippet("python", "model"));
+    REQUIRE(hasSnippet("python", "task"));
+    REQUIRE(hasSnippet("go", "handler"));
+    REQUIRE(hasSnippet("rust", "tonic"));
+    REQUIRE(hasSnippet("csharp", "dbcontext"));
+    REQUIRE(hasSnippet("elixir", "liveview"));
+    REQUIRE(hasSnippet("yaml", "deployment"));
+    REQUIRE(hasSnippet("solidity", "test"));
 
     manager.shutdown();
     fs::remove_all(root);

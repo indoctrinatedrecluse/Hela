@@ -95,7 +95,8 @@ ResolutionResult ConflictResolver::resolve(std::vector<RuleClaim> claims) {
             const RuleClaim& other = unique[i];
             const bool sameConfig = other.grammar == winner.grammar &&
                                     other.lspLanguageId == winner.lspLanguageId &&
-                                    other.compilers == winner.compilers;
+                                    other.compilers == winner.compilers &&
+                                    other.lspServers == winner.lspServers;
             if (sameConfig) {
                 continue; // cooperating extensions share one language definition
             }

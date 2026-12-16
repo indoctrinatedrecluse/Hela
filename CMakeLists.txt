@@ -290,29 +290,45 @@ add_library(hela_core STATIC
     src/core/config.cpp
     src/core/logger.cpp
     src/core/notifications.cpp
+    src/editor/search_engine.cpp
+    src/editor/snippet_engine.cpp
+    src/extensions/builtin_frameworks.cpp
+    src/extensions/builtin_languages.cpp
     src/extensions/compiler_detector.cpp
     src/extensions/conflict_resolver.cpp
     src/extensions/extension_manager.cpp
+    src/extensions/tool_catalog.cpp
     src/git/git_service.cpp
     src/lsp/json_rpc.cpp
     src/lsp/lsp_client.cpp
+    src/lsp/lsp_manager.cpp
     src/lsp/lsp_transport.cpp
     src/script/lua_host.cpp
     src/script/raven_script_host.cpp
     src/search/fuzzy_matcher.cpp
     src/search/project_search.cpp
     src/search/workspace_index.cpp
+    src/syntax/hela_syntax.cpp
+    src/syntax/syntax_lexer.cpp
+    src/syntax/syntax_profiles.cpp
     src/syntax/tree_sitter_session.cpp
     src/terminal/terminal_widget.cpp
     src/ui/about_dialog.cpp
     src/ui/command_palette.cpp
+    src/ui/completion_dialog.cpp
     src/ui/continuity_panel.cpp
+    src/ui/deity_portrait.cpp
+    src/ui/editor_dialogs.cpp
+    src/ui/extensions_dialog.cpp
     src/ui/extensions_panel.cpp
     src/ui/git_studio_panel.cpp
     src/ui/notifications_panel.cpp
     src/ui/pane_splitter.cpp
+    src/ui/pantheon_data.cpp
+    src/ui/pantheon_dialog.cpp
     src/ui/particle_overlay.cpp
     src/ui/problems_panel.cpp
+    src/ui/theme.cpp
 )
 
 target_include_directories(hela_core

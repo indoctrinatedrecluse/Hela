@@ -4,6 +4,16 @@ This document tracks the phased implementation plan for **Hela**, moving from a 
 
 ---
 
+## Next Release (v0.2.0)
+- **Cinematic background:** an animated, atmospheric Helheim backdrop behind the editor workspace.
+- **Thematic installer:** a styled installer experience matching Hela's Norse-mythos identity.
+- **Auto-updater:** built-in update checks and in-app release downloads.
+- **AI BYOK extension:** bring-your-own-key AI assistance as an extension.
+- **Antigravity extension:** integration using `agy` ACP.
+- **License gating (possibly):** optional license validation/gating for future distribution.
+
+---
+
 ## Phase 1: Foundation & Zep–Raven Proof of Concept
 - Set up unified **CMake + Ninja** build configuration with **vcpkg** / **FetchContent**.
 - Integrate **Raven** (`oscar-soirey/Raven`) as the native Win32/Vulkan application shell and **Zep** (`Rezonality/zep`) as the headless C++20 editor core.

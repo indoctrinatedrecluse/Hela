@@ -5,6 +5,7 @@
 #endif
 
 #include "extensions/extension_manager.hpp"
+#include "extensions/builtin_extensions.hpp"
 #include "core/logger.hpp"
 #include "core/notifications.hpp"
 
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 
 namespace hela::ext {
@@ -44,91 +46,12 @@ std::string normalizeFilename(std::string name) {
     return lowercase(std::move(name));
 }
 
-LanguageRule makeLanguage(const std::string& languageId, const std::string& displayName,
-                          std::vector<std::string> extensions, std::vector<std::string> filenames,
-                          const std::string& grammar, const std::string& lspLanguageId,
-                          std::vector<std::string> compilers, std::vector<std::string> tools) {
-    LanguageRule rule;
-    rule.languageId = languageId;
-    rule.displayName = displayName;
-    rule.aliases = {displayName};
-    for (auto& ext : extensions) {
-        rule.extensions.push_back(normalizeExtensionSuffix(std::move(ext)));
-    }
-    for (auto& filename : filenames) {
-        rule.filenames.push_back(normalizeFilename(std::move(filename)));
-    }
-    rule.grammar = grammar;
-    rule.lspLanguageId = lspLanguageId;
-    rule.compilers = std::move(compilers);
-    rule.tools = std::move(tools);
-    return rule;
-}
-
-ExtensionManifest makeBuiltin(const std::string& id, const std::string& name,
-                              const std::string& description, int priority,
-                              std::vector<LanguageRule> languages) {
-    ExtensionManifest manifest;
-    manifest.id = id;
-    manifest.name = name;
-    manifest.version = "1.0.0";
-    manifest.description = description;
-    manifest.author = "Hela";
-    manifest.builtin = true;
-    manifest.enabled = true;
-    manifest.priority = priority;
-    manifest.languages = std::move(languages);
-    return manifest;
-}
+#include "extensions/builtin_extensions.hpp"
 
 std::vector<ExtensionManifest> builtinManifests() {
-    constexpr int kBuiltinPriority = 10;
-    std::vector<ExtensionManifest> list;
-    list.push_back(makeBuiltin(
-        "hela.cpp", "C/C++ Language Support",
-        "Tree-sitter C++ parsing, clangd LSP and MSVC/Clang/GCC toolchain detection.",
-        kBuiltinPriority,
-        {makeLanguage("cpp", "C/C++",
-                      {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".inl", ".ipp", ".tpp"},
-                      {}, "cpp", "cpp", {"cl", "clang", "gcc"}, {"clangd"})}));
-    list.push_back(makeBuiltin(
-        "hela.python", "Python Language Support",
-        "Python file recognition, LSP configuration and interpreter detection.",
-        kBuiltinPriority,
-        {makeLanguage("python", "Python", {".py", ".pyw", ".pyi"}, {}, "", "python", {"python"},
-                      {"pylsp"})}));
-    list.push_back(makeBuiltin(
-        "hela.rust", "Rust Language Support",
-        "Rust file recognition, rust-analyzer LSP configuration and rustc detection.",
-        kBuiltinPriority,
-        {makeLanguage("rust", "Rust", {".rs"}, {}, "", "rust", {"rustc"}, {"rust-analyzer"})}));
-    list.push_back(makeBuiltin(
-        "hela.go", "Go Language Support",
-        "Go file recognition, gopls LSP configuration and Go toolchain detection.",
-        kBuiltinPriority,
-        {makeLanguage("go", "Go", {".go"}, {}, "", "go", {"go"}, {"gopls"})}));
-    list.push_back(makeBuiltin(
-        "hela.csharp", "C# Language Support",
-        "C# file recognition, C# LSP configuration and dotnet SDK detection.",
-        kBuiltinPriority,
-        {makeLanguage("csharp", "C#", {".cs"}, {}, "", "csharp", {"dotnet"}, {"omnisharp"})}));
-    list.push_back(makeBuiltin(
-        "hela.java", "Java Language Support",
-        "Java file recognition, jdtls configuration and JDK javac detection.",
-        kBuiltinPriority,
-        {makeLanguage("java", "Java", {".java"}, {}, "", "java", {"javac"}, {"jdtls"})}));
-    list.push_back(makeBuiltin(
-        "hela.javascript", "JavaScript / TypeScript Language Support",
-        "JavaScript and TypeScript file recognition, LSP configuration and Node.js detection.",
-        kBuiltinPriority,
-        {makeLanguage("javascript", "JavaScript / TypeScript",
-                      {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}, {}, "", "typescript",
-                      {"node"}, {"typescript-language-server"})}));
-    list.push_back(makeBuiltin(
-        "hela.zig", "Zig Language Support",
-        "Zig file recognition, zls configuration and zig compiler detection.",
-        kBuiltinPriority,
-        {makeLanguage("zig", "Zig", {".zig"}, {}, "", "zig", {"zig"}, {"zls"})}));
+    std::vector<ExtensionManifest> list = builtin::builtinLanguageManifests();
+    const auto frameworks = builtin::builtinFrameworkManifests();
+    list.insert(list.end(), frameworks.begin(), frameworks.end());
     return list;
 }
 
@@ -213,6 +136,8 @@ bool parseManifestFile(const fs::path& path, ExtensionManifest& manifest, std::s
     manifest.version = jsonString(doc, kVersionKeys, 1, "0.0.0");
     manifest.description = jsonString(doc, kDescriptionKeys, 1);
     manifest.author = jsonString(doc, kAuthorKeys, 2, "unknown");
+    static const char* const kCategoryKeys[] = {"category", "kind"};
+    manifest.category = jsonString(doc, kCategoryKeys, 2, "Extension");
     manifest.directory = path.parent_path();
     manifest.builtin = false;
     manifest.priority = 0;
@@ -266,10 +191,75 @@ bool parseManifestFile(const fs::path& path, ExtensionManifest& manifest, std::s
             rule.lspLanguageId = jsonString(entry, kLspKeys, 3, rule.languageId);
             rule.compilers = jsonStringArray(entry, kCompilerKeys, 1);
             rule.tools = jsonStringArray(entry, kToolKeys, 3);
+            static const char* const kLspServerKeys[] = {"lspServers", "lsp_servers", "lspTools", "lsp_tools"};
+            rule.lspServers = jsonStringArray(entry, kLspServerKeys, 4);
             if (rule.extensions.empty() && rule.filenames.empty()) {
                 continue;
             }
             manifest.languages.push_back(std::move(rule));
+        }
+    }
+
+    // Extension snippets: { language, prefix, title, body } with body as string or lines.
+    if (auto snippetsIt = doc.find("snippets"); snippetsIt != doc.end() && snippetsIt->is_array()) {
+        for (const auto& entry : *snippetsIt) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            static const char* const kLangKeys[] = {"language", "languageId", "language_id", "lang"};
+            static const char* const kPrefixKeys[] = {"prefix", "trigger"};
+            static const char* const kTitleKeys[] = {"title", "name", "label"};
+            SnippetDefinition def;
+            def.languageId = lowercase(jsonString(entry, kLangKeys, 4));
+            def.prefix = jsonString(entry, kPrefixKeys, 2);
+            def.title = jsonString(entry, kTitleKeys, 3, def.prefix);
+            def.description = jsonString(entry, kDescriptionKeys, 1);
+            if (!def.languageId.empty()) {
+                if (auto bodyIt = entry.find("body"); bodyIt != entry.end()) {
+                    if (bodyIt->is_string()) {
+                        def.body = bodyIt->get<std::string>();
+                    } else if (bodyIt->is_array()) {
+                        for (const auto& line : *bodyIt) {
+                            if (line.is_string()) {
+                                if (!def.body.empty()) {
+                                    def.body += "\n";
+                                }
+                                def.body += line.get<std::string>();
+                            }
+                        }
+                    }
+                }
+            }
+            if (!def.body.empty() && !def.languageId.empty()) {
+                manifest.snippets.push_back(std::move(def));
+            }
+        }
+    }
+
+    // Framework detection markers: { file, contains[] } or a plain path string.
+    static const char* const kDetectKeys[] = {"detect", "detections", "markers"};
+    for (size_t i = 0; i < 3 && manifest.detections.empty(); ++i) {
+        auto detectIt = doc.find(kDetectKeys[i]);
+        if (detectIt == doc.end() || !detectIt->is_array()) {
+            continue;
+        }
+        for (const auto& entry : *detectIt) {
+            if (entry.is_string()) {
+                DetectionRule rule;
+                rule.path = entry.get<std::string>();
+                if (!rule.path.empty()) {
+                    manifest.detections.push_back(std::move(rule));
+                }
+            } else if (entry.is_object()) {
+                static const char* const kPathKeys[] = {"file", "path", "name"};
+                static const char* const kContainsKeys[] = {"contains", "match", "content"};
+                DetectionRule rule;
+                rule.path = jsonString(entry, kPathKeys, 3);
+                rule.contains = jsonStringArray(entry, kContainsKeys, 3);
+                if (!rule.path.empty()) {
+                    manifest.detections.push_back(std::move(rule));
+                }
+            }
         }
     }
     return true;
@@ -426,6 +416,9 @@ struct ExtensionManager::Snapshot {
     std::unordered_map<std::string, LanguageRule> byPattern;
     std::vector<ConflictRecord> conflicts;
     std::vector<CompilerInfo> compilers;
+    std::vector<SnippetDefinition> snippets;
+    std::unordered_map<std::string, std::vector<SnippetDefinition>> snippetsByLanguage;
+    std::vector<SyntaxMapping> syntaxMappings;
     std::vector<std::string> warnings;
     std::string summary;
 };
@@ -441,6 +434,7 @@ LanguageRule ruleFromClaim(const RuleClaim& claim, const ExtensionManifest& mani
     rule.lspLanguageId = claim.lspLanguageId.empty() ? claim.languageId : claim.lspLanguageId;
     rule.compilers = claim.compilers;
     rule.tools = claim.tools;
+    rule.lspServers = claim.lspServers;
     rule.priority = claim.priority;
     for (const auto& declared : manifest.languages) {
         if (declared.languageId != claim.languageId) {
@@ -474,6 +468,183 @@ std::string describeCompiler(const CompilerInfo& info) {
         text += " (" + info.executable + ")";
     }
     return text;
+}
+
+bool wildcardMatchCi(const std::string& pattern, const std::string& text) {
+    const auto equal = [](char a, char b) {
+        return std::tolower(static_cast<unsigned char>(a)) ==
+               std::tolower(static_cast<unsigned char>(b));
+    };
+    size_t p = 0, t = 0, star = std::string::npos, mark = 0;
+    while (t < text.size()) {
+        if (p < pattern.size() && (pattern[p] == '?' || equal(pattern[p], text[t]))) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == '*') {
+            star = p++;
+            mark = t;
+        } else if (star != std::string::npos) {
+            p = star + 1;
+            t = ++mark;
+        } else {
+            return false;
+        }
+    }
+    while (p < pattern.size() && pattern[p] == '*') {
+        ++p;
+    }
+    return p == pattern.size();
+}
+
+std::vector<fs::path> expandWorkspacePattern(const fs::path& workspace, const std::string& rawPattern) {
+    std::vector<fs::path> results;
+    if (workspace.empty() || rawPattern.empty()) {
+        return results;
+    }
+    std::string pattern = rawPattern;
+    std::replace(pattern.begin(), pattern.end(), '\\', '/');
+    while (!pattern.empty() && pattern.front() == '/') {
+        pattern.erase(pattern.begin());
+    }
+    if (pattern.empty()) {
+        return results;
+    }
+
+    std::vector<std::string> components;
+    size_t start = 0;
+    while (start <= pattern.size()) {
+        size_t slash = pattern.find('/', start);
+        if (slash == std::string::npos) {
+            slash = pattern.size();
+        }
+        if (slash > start) {
+            components.push_back(pattern.substr(start, slash - start));
+        }
+        if (slash >= pattern.size()) {
+            break;
+        }
+        start = slash + 1;
+    }
+    if (components.empty()) {
+        return results;
+    }
+
+    std::vector<fs::path> current{workspace};
+    for (const auto& component : components) {
+        const bool wildcard = component.find('*') != std::string::npos ||
+                              component.find('?') != std::string::npos;
+        std::vector<fs::path> next;
+        for (const auto& base : current) {
+            std::error_code ec;
+            if (!wildcard) {
+                fs::path candidate = base / component;
+                if (fs::exists(candidate, ec)) {
+                    next.push_back(std::move(candidate));
+                }
+                continue;
+            }
+            if (!fs::is_directory(base, ec)) {
+                continue;
+            }
+            for (fs::directory_iterator it(base, fs::directory_options::skip_permission_denied, ec), end;
+                 !ec && it != end; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                const std::string lower = lowercase(name);
+                if (lower == "node_modules" || lower == ".git" || lower == "target" ||
+                    lower == "dist" || lower == "build" || lower == ".venv") {
+                    continue;
+                }
+                if (wildcardMatchCi(component, name)) {
+                    next.push_back(it->path());
+                    if (next.size() >= 64) {
+                        break;
+                    }
+                }
+            }
+        }
+        std::sort(next.begin(), next.end());
+        current = std::move(next);
+        if (current.empty()) {
+            break;
+        }
+    }
+    results = std::move(current);
+    return results;
+}
+
+bool fileContainsAny(const fs::path& file, const std::vector<std::string>& tokens,
+                     std::unordered_map<std::string, std::string>& cache) {
+    if (tokens.empty()) {
+        return true;
+    }
+    const std::string key = file.generic_string();
+    auto it = cache.find(key);
+    if (it == cache.end()) {
+        std::string content;
+        std::error_code ec;
+        const auto size = fs::file_size(file, ec);
+        if (!ec && size <= 2 * 1024 * 1024) {
+            std::ifstream in(file, std::ios::binary);
+            if (in) {
+                content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                content = lowercase(std::move(content));
+            }
+        }
+        it = cache.emplace(key, std::move(content)).first;
+    }
+    for (const auto& token : tokens) {
+        if (!token.empty() && it->second.find(lowercase(token)) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct DetectionOutcome {
+    bool matched = false;
+    std::vector<std::string> paths;
+};
+
+DetectionOutcome detectManifest(const ExtensionManifest& manifest, const fs::path& workspace,
+                                std::unordered_map<std::string, std::string>& cache) {
+    DetectionOutcome outcome;
+    if (manifest.detections.empty()) {
+        outcome.matched = true;
+        return outcome;
+    }
+    if (workspace.empty()) {
+        return outcome;
+    }
+    for (const auto& rule : manifest.detections) {
+        const auto matches = expandWorkspacePattern(workspace, rule.path);
+        for (const auto& match : matches) {
+            std::error_code ec;
+            bool hit = false;
+            if (fs::is_directory(match, ec)) {
+                hit = true;
+            } else if (fs::is_regular_file(match, ec)) {
+                hit = fileContainsAny(match, rule.contains, cache);
+            }
+            if (!hit) {
+                continue;
+            }
+            outcome.matched = true;
+            std::error_code relEc;
+            const fs::path rel = fs::relative(match, workspace, relEc);
+            const std::string label = relEc ? match.filename().string() : rel.generic_string();
+            if (!label.empty() &&
+                std::find(outcome.paths.begin(), outcome.paths.end(), label) == outcome.paths.end()) {
+                outcome.paths.push_back(label);
+            }
+            if (outcome.paths.size() >= 6) {
+                break;
+            }
+        }
+        if (outcome.matched) {
+            break;
+        }
+    }
+    return outcome;
 }
 
 } // namespace
@@ -638,6 +809,35 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
         byId[manifest.id] = &manifest;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_toolCache.clear();
+    }
+
+    std::unordered_map<std::string, std::string> detectionCache;
+    std::unordered_map<std::string, DetectionOutcome> detections;
+    for (const auto& manifest : snap->manifests) {
+        detections.emplace(manifest.id, detectManifest(manifest, workspace, detectionCache));
+    }
+
+    for (const auto& manifest : snap->manifests) {
+        if (!manifest.enabled) {
+            continue;
+        }
+        const bool detected = manifest.detections.empty() || detections[manifest.id].matched;
+        if (!detected) {
+            continue; // framework packs contribute snippets only in matching projects
+        }
+        for (const auto& def : manifest.snippets) {
+            const std::string lang = lowercase(def.languageId);
+            if (lang.empty()) {
+                continue;
+            }
+            snap->snippets.push_back(def);
+            snap->snippetsByLanguage[lang].push_back(def);
+        }
+    }
+
     std::vector<RuleClaim> claims;
     for (const auto& manifest : snap->manifests) {
         if (!manifest.enabled) {
@@ -652,6 +852,7 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
             base.lspLanguageId = rule.lspLanguageId.empty() ? rule.languageId : rule.lspLanguageId;
             base.compilers = rule.compilers;
             base.tools = rule.tools;
+            base.lspServers = rule.lspServers;
             base.priority = manifest.priority;
             for (const auto& ext : rule.extensions) {
                 RuleClaim claim = base;
@@ -721,6 +922,12 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
         snap->byPattern[entry.pattern] = std::move(rule);
     }
 
+    for (const auto& entry : resolution.patterns) {
+        if (!entry.claim.grammar.empty()) {
+            snap->syntaxMappings.push_back({entry.pattern, entry.claim.grammar});
+        }
+    }
+
     size_t activeCount = 0;
     for (const auto& manifest : snap->manifests) {
         ExtensionStatus status;
@@ -728,6 +935,7 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
 
         std::vector<std::string> declaredCompilers;
         std::vector<std::string> declaredTools;
+        std::vector<std::string> declaredLspServers;
         for (const auto& rule : manifest.languages) {
             for (const auto& id : rule.compilers) {
                 if (std::find(declaredCompilers.begin(), declaredCompilers.end(), id) ==
@@ -738,6 +946,12 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
             for (const auto& tool : rule.tools) {
                 if (std::find(declaredTools.begin(), declaredTools.end(), tool) == declaredTools.end()) {
                     declaredTools.push_back(tool);
+                }
+            }
+            for (const auto& server : rule.lspServers) {
+                if (std::find(declaredLspServers.begin(), declaredLspServers.end(), server) ==
+                    declaredLspServers.end()) {
+                    declaredLspServers.push_back(server);
                 }
             }
         }
@@ -754,16 +968,41 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
                 status.missingTools.push_back(tool);
             }
         }
-        status.active = manifest.enabled && status.missingCompilers.empty();
+        for (const auto& server : declaredLspServers) {
+            if (const CompilerInfo* info = compilerFor(server)) {
+                status.availableLspServers.push_back(describeCompiler(*info));
+                continue;
+            }
+            const std::string located = locateTool(server);
+            if (!located.empty()) {
+                status.availableLspServers.push_back(server + " (" + located + ")");
+            } else {
+                status.missingLspServers.push_back(server);
+            }
+        }
+        if (const auto detectionIt = detections.find(manifest.id); detectionIt != detections.end()) {
+            status.detected = manifest.detections.empty() || detectionIt->second.matched;
+            status.detectedPaths = detectionIt->second.paths;
+        }
+        status.active = manifest.enabled && status.missingCompilers.empty() && status.detected;
         if (status.active) {
             ++activeCount;
         }
         if (!manifest.enabled) {
             status.status = "disabled";
+        } else if (!status.detected) {
+            status.status = "not detected in workspace";
         } else if (!scannedCompilers && !declaredCompilers.empty()) {
             status.status = "active (scanning compilers...)";
         } else if (!status.missingCompilers.empty()) {
             status.status = "missing compiler: " + joinStrings(status.missingCompilers, ", ");
+        } else if (!status.missingLspServers.empty() && !status.missingTools.empty()) {
+            status.status = "active (language server and tools not found: " +
+                            joinStrings(status.missingLspServers, ", ") + " / " +
+                            joinStrings(status.missingTools, ", ") + ")";
+        } else if (!status.missingLspServers.empty()) {
+            status.status = "active (language server not found: " +
+                            joinStrings(status.missingLspServers, ", ") + ")";
         } else if (!status.missingTools.empty()) {
             status.status = "active (tools not found: " + joinStrings(status.missingTools, ", ") + ")";
         } else {
@@ -781,6 +1020,7 @@ void ExtensionManager::rebuildSnapshot(bool reloadManifests, bool notifySummary)
     snap->summary = std::to_string(snap->extensions.size()) + " extensions (" +
                     std::to_string(activeCount) + " active) · " +
                     std::to_string(snap->languages.size()) + " languages · " +
+                    std::to_string(snap->snippets.size()) + " snippets · " +
                     std::to_string(snap->conflicts.size()) + " conflicts · " +
                     (scannedCompilers
                          ? std::to_string(availableCompilers) + "/" +
@@ -930,7 +1170,13 @@ std::string ExtensionManager::resolveToolLocked(const std::string& tool) const {
     if (auto it = m_toolCache.find(tool); it != m_toolCache.end()) {
         return it->second;
     }
-    const std::string path = CompilerDetector::findOnPath(tool);
+    std::string path;
+    if (const auto info = m_detector.find(tool); info && info->available && !info->executable.empty()) {
+        path = info->executable;
+    }
+    if (path.empty()) {
+        path = CompilerDetector::findOnPath(tool);
+    }
     m_toolCache.emplace(tool, path);
     return path;
 }
@@ -976,6 +1222,89 @@ bool ExtensionManager::isExtensionEnabled(const std::string& id) const {
     for (const auto& status : snap->extensions) {
         if (status.manifest.id == id) {
             return status.manifest.enabled;
+        }
+    }
+    return false;
+}
+
+std::vector<SnippetDefinition> ExtensionManager::snippetsForLanguage(const std::string& languageId) const {
+    auto snap = snapshot();
+    if (!snap) {
+        return {};
+    }
+    const auto it = snap->snippetsByLanguage.find(lowercase(languageId));
+    if (it == snap->snippetsByLanguage.end()) {
+        return {};
+    }
+    return it->second;
+}
+
+std::vector<SnippetDefinition> ExtensionManager::allSnippets() const {
+    auto snap = snapshot();
+    return snap ? snap->snippets : std::vector<SnippetDefinition>{};
+}
+
+std::vector<CompilerInfo> ExtensionManager::lspServersForLanguage(const std::string& languageId) const {
+    std::vector<CompilerInfo> result;
+    const auto rule = languageById(languageId);
+    if (!rule) {
+        return result;
+    }
+    std::vector<std::string> ids = rule->lspServers;
+    for (const auto& tool : rule->tools) {
+        if (std::find(ids.begin(), ids.end(), tool) != ids.end()) {
+            continue;
+        }
+        if (const auto info = m_detector.find(tool); info && info->kind == "lsp") {
+            ids.push_back(tool);
+        }
+    }
+    for (const auto& id : ids) {
+        CompilerInfo info;
+        if (const auto found = m_detector.find(id); found) {
+            info = *found;
+        } else {
+            info.id = id;
+            info.name = id;
+            info.language = languageId;
+            info.languages = {languageId};
+            info.kind = "lsp";
+        }
+        if (!info.available) {
+            const std::string located = locateTool(id);
+            if (!located.empty()) {
+                info.available = true;
+                info.executable = located;
+                if (info.source.empty() || info.source == "not found") {
+                    info.source = "PATH";
+                }
+            }
+        }
+        if (info.name.empty()) {
+            info.name = id;
+        }
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
+std::optional<CompilerInfo> ExtensionManager::toolInfo(const std::string& toolId) const {
+    return m_detector.find(toolId);
+}
+
+std::vector<SyntaxMapping> ExtensionManager::syntaxMappings() const {
+    auto snap = snapshot();
+    return snap ? snap->syntaxMappings : std::vector<SyntaxMapping>{};
+}
+
+bool ExtensionManager::extensionDetected(const std::string& id) const {
+    auto snap = snapshot();
+    if (!snap) {
+        return false;
+    }
+    for (const auto& status : snap->extensions) {
+        if (status.manifest.id == id) {
+            return status.detected;
         }
     }
     return false;

@@ -34,6 +34,7 @@ private:
     Rid m_window = R_INVALID_ID;
     Rid m_dialogRoot = R_INVALID_ID;
     Rid m_input = R_INVALID_ID;
+    Rid m_countLabel = R_INVALID_ID;
     Rid m_resultsBox = R_INVALID_ID;
     bool m_open = false;
 

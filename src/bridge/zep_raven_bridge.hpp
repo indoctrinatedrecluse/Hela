@@ -7,17 +7,25 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
+
+namespace Zep {
+struct RangeMarker;
+}
 
 namespace hela {
 
 class ZepDisplayRaven;
 
 /// Adapter bridging Zep's headless editor core with Raven's custom widget drawing,
-/// font metrics, input routing, focus/refresh lifecycle, file I/O, and clipboard.
+/// font metrics, input routing, focus/refresh lifecycle, file I/O, clipboard and
+/// editor QoL features (search highlights, multi-cursor, line operations, zoom).
 class ZepRavenBridge : public Zep::IZepComponent {
 public:
     ZepRavenBridge(Rid window, const HelaConfig& config);
@@ -26,42 +34,75 @@ public:
     ZepRavenBridge(const ZepRavenBridge&) = delete;
     ZepRavenBridge& operator=(const ZepRavenBridge&) = delete;
 
-    /// Returns the Raven custom widget ID hosting the Zep editor surface.
     Rid widget() const { return m_widget; }
-
-    /// Access the underlying Zep editor instance.
     Zep::ZepEditor& editor() { return *m_editor; }
 
-    /// Open a file into Zep and focus it.
     bool openFile(const std::filesystem::path& path);
-
-    /// Save the active buffer (returns false if no path is associated yet).
     bool saveCurrentFile();
-
-    /// Save the active buffer to `path`.
     bool saveCurrentFileAs(const std::filesystem::path& path);
-
-    /// Toggle between Vim and Standard editing modes.
     void toggleMode();
 
-    /// Returns a human-readable summary of active file & mode for the status bar.
     std::string activeBufferSummary();
     std::filesystem::path activeFilePath();
     std::string activeBufferText();
     void setActiveBufferText(const std::string& text);
     bool isVimMode() const { return m_vimMode; }
-
-    /// Name of the active Zep buffer (labels Continuity notes).
     std::string activeBufferName();
 
-    /// Monotonic counter bumped whenever the active buffer's text changes or the
-    /// active buffer switches; lets the Continuity bridge skip unchanged frames.
     uint64_t documentGeneration() const { return m_documentGeneration.load(); }
-
-    /// Byte offset of the active window's cursor within activeBufferText().
     std::optional<size_t> activeCursorByteOffset();
 
-    /// Polls Zep for cursor blink / pending refresh and invalidates the Raven widget when needed.
+    // ---- presentation / zoom ----
+    float fontSize() const { return m_fontSize; }
+    void adjustFontSize(int steps);
+    void resetFontSize();
+
+    // ---- cursor / navigation ----
+    std::pair<int, int> activeCursorLineColumn();
+    bool gotoLine(int line, int column = 1);
+
+    // ---- search / replace ----
+    /// Highlights ranges in the active buffer. `currentIndex` selects the active match
+    /// (highlighted stronger), or -1 when none is current.
+    void setSearchHighlights(const std::vector<std::pair<size_t, size_t>>& ranges, int currentIndex);
+    void clearSearchHighlights();
+    /// Replaces multiple non-overlapping ranges in one undo group. Ranges must be sorted
+    /// ascending; replacements correspond to each range.
+    bool replaceRanges(const std::vector<std::pair<size_t, size_t>>& ranges,
+                       const std::vector<std::string>& replacements);
+
+    // ---- line / editing commands ----
+    void duplicateLine();
+    void deleteLine();
+    void moveLineUp();
+    void moveLineDown();
+    void toggleComment();
+    void trimTrailingWhitespace();
+
+    // ---- multi-cursor ----
+    void addCursorBelow();
+    void addCursorAbove();
+    void addNextOccurrence();
+    void clearExtraCursors();
+    bool hasExtraCursors() const { return !m_extraCursors.empty(); }
+    size_t extraCursorCount() const { return m_extraCursors.size(); }
+
+    // ---- language support / snippets ----
+    /// Registers pattern -> grammar syntax providers and refreshes the active buffer.
+    void applySyntaxMappings(const std::vector<std::pair<std::string, std::string>>& mappings);
+    /// Re-evaluates the active buffer's syntax provider (after extension changes).
+    void refreshActiveSyntax();
+    /// Returns the identifier immediately preceding the cursor (snippet prefix).
+    std::string wordBeforeCursor();
+    /// Replaces a range with expanded snippet/completion text and places the cursor
+    /// or selection at the requested byte offsets within the inserted text.
+    void insertSnippetText(size_t replaceStart, size_t replaceLength, const std::string& text,
+                           size_t cursorStart, size_t cursorEnd, bool select);
+
+    /// Registers a global shortcut dispatcher invoked for key-down events before Zep
+    /// sees them. Return true when the shortcut was consumed.
+    void setShortcutHandler(std::function<bool(uint32_t key, uint32_t modifiers)> handler);
+
     void tick();
 
     // IZepComponent
@@ -76,12 +117,34 @@ private:
     void handlePaint(RPainter* painter, float width, float height);
     int handleEvent(const REvent* event);
 
+    void configureTheme();
+    void clearSearchMarkersLocked();
+    void applyExtraCursorMarkersLocked();
+    void refreshLocked();
+    void replaceRangeLocked(size_t start, size_t length, const std::string& replacement,
+                            bool beginGroup = false);
+    void replaceRangesLocked(const std::vector<std::pair<size_t, size_t>>& ranges,
+                             const std::vector<std::string>& replacements);
+    void lineOperationLocked(int kind);
+    void insertTextAtAllCursorsLocked(const std::string& text);
+    void deleteAtAllCursorsLocked(bool backward);
+    void moveAllCursorsLocked(int dx, int dy);
+    std::vector<size_t> allCursorOffsetsLocked(size_t mainOffset);
+    void setCursorsLocked(size_t mainOffset, std::vector<size_t> extra);
+
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
     bool m_focused = true;
     bool m_vimMode = true;
+    int m_tabWidth = 4;
+    float m_fontSize = 16.0f;
+    float m_defaultFontSize = 16.0f;
+    std::function<bool(uint32_t key, uint32_t modifiers)> m_shortcutHandler;
     std::mutex m_mutex;
     std::atomic<uint64_t> m_documentGeneration{0};
+    std::vector<size_t> m_extraCursors;
+    std::vector<std::shared_ptr<Zep::RangeMarker>> m_searchMarkers;
+    std::vector<std::shared_ptr<Zep::RangeMarker>> m_cursorMarkers;
     // Owned by ZepEditor (ZepEditor::~ZepEditor() deletes m_pDisplay).
     ZepDisplayRaven* m_display = nullptr;
     std::unique_ptr<Zep::ZepEditor> m_editor;

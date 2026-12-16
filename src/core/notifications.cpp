@@ -163,6 +163,37 @@ void NotificationManager::clear() {
     m_generation.fetch_add(1, std::memory_order_release);
 }
 
+bool NotificationManager::dismiss(uint64_t sequence) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto it = std::find_if(m_entries.begin(), m_entries.end(),
+                                 [sequence](const NotificationEntry& entry) {
+                                     return entry.sequence == sequence;
+                                 });
+    if (it == m_entries.end()) {
+        return false;
+    }
+    m_entries.erase(it);
+    m_unseen = std::min(m_unseen, m_entries.size());
+    m_generation.fetch_add(1, std::memory_order_release);
+    return true;
+}
+
+size_t NotificationManager::clearBySeverity(NotificationSeverity severity) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const size_t before = m_entries.size();
+    m_entries.erase(std::remove_if(m_entries.begin(), m_entries.end(),
+                                   [severity](const NotificationEntry& entry) {
+                                       return entry.severity == severity;
+                                   }),
+                    m_entries.end());
+    const size_t removed = before - m_entries.size();
+    if (removed > 0) {
+        m_unseen = std::min(m_unseen, m_entries.size());
+        m_generation.fetch_add(1, std::memory_order_release);
+    }
+    return removed;
+}
+
 void NotificationManager::markAllSeen() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_unseen == 0) {

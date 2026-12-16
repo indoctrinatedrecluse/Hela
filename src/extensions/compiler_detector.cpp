@@ -5,6 +5,7 @@
 #endif
 
 #include "extensions/compiler_detector.hpp"
+#include "extensions/tool_catalog.hpp"
 #include "core/logger.hpp"
 
 #ifdef _WIN32
@@ -36,56 +37,10 @@ namespace {
 
 namespace fs = std::filesystem;
 
-struct CompilerSpec {
-    std::string id;
-    std::string name;
-    std::string language;
-    std::vector<std::string> languages;
-    std::vector<std::string> executables;
-    std::vector<std::string> versionArgs;
-    std::vector<std::string> fallbackGlobs;
-};
+using detail::ToolSpec;
 
-const std::vector<CompilerSpec>& catalog() {
-    static const std::vector<CompilerSpec> specs = {
-        {"cl", "MSVC cl.exe", "cpp", {"cpp", "c"}, {"cl"},
-         {}, // `cl` prints its banner with the version when called without arguments
-         {"%ProgramFiles%/Microsoft Visual Studio/2022/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe",
-          "%ProgramFiles%/Microsoft Visual Studio/2019/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe",
-          "%ProgramFiles%/Microsoft Visual Studio/2017/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe",
-          "%ProgramFiles(x86)%/Microsoft Visual Studio/2022/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe",
-          "%ProgramFiles(x86)%/Microsoft Visual Studio/2019/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe",
-          "%ProgramFiles(x86)%/Microsoft Visual Studio/2017/*/VC/Tools/MSVC/*/bin/Hostx64/x64/cl.exe"}},
-        {"clang", "Clang (clang++)", "cpp", {"cpp", "c"},
-         {"clang++", "clang++-19", "clang++-18", "clang++-17", "clang++-16", "clang++-15", "clang"},
-         {"--version"},
-         {"%ProgramFiles%/LLVM/bin/clang++.exe", "%ProgramFiles(x86)%/LLVM/bin/clang++.exe",
-          "%ProgramFiles%/LLVM/bin/clang.exe", "%ProgramFiles(x86)%/LLVM/bin/clang.exe",
-          "%SystemDrive%/msys64/ucrt64/bin/clang++.exe", "%SystemDrive%/msys64/mingw64/bin/clang++.exe",
-          "%SystemDrive%/msys64/clang64/bin/clang++.exe"}},
-        {"gcc", "GCC (g++)", "cpp", {"cpp", "c"}, {"g++", "c++", "gcc"},
-         {"--version"},
-         {"%SystemDrive%/msys64/ucrt64/bin/g++.exe", "%SystemDrive%/msys64/mingw64/bin/g++.exe",
-          "%SystemDrive%/msys64/mingw32/bin/g++.exe", "C:/MinGW/bin/g++.exe",
-          "%ProgramFiles%/CodeBlocks/MinGW/bin/g++.exe"}},
-        {"zig", "Zig", "zig", {"zig", "c", "cpp"}, {"zig"}, {"version"},
-         {"C:/zig/zig.exe", "%LOCALAPPDATA%/Microsoft/WinGet/Packages/zig*/zig.exe"}},
-        {"rustc", "Rust (rustc)", "rust", {"rust"}, {"rustc"}, {"--version"},
-         {"%USERPROFILE%/.cargo/bin/rustc.exe"}},
-        {"go", "Go", "go", {"go"}, {"go"}, {"version"},
-         {"%ProgramFiles%/Go/bin/go.exe", "%ProgramFiles(x86)%/Go/bin/go.exe"}},
-        {"dotnet", "dotnet SDK (C#/F#/VB)", "csharp", {"csharp"}, {"dotnet"}, {"--version"},
-         {"%ProgramFiles%/dotnet/dotnet.exe", "%ProgramFiles(x86)%/dotnet/dotnet.exe"}},
-        {"javac", "JDK javac", "java", {"java"}, {"javac"}, {"-version"},
-         {"%JAVA_HOME%/bin/javac.exe", "%ProgramFiles%/Java/*/bin/javac.exe",
-          "%ProgramFiles%/Eclipse Adoptium/*/bin/javac.exe",
-          "%ProgramFiles%/Microsoft/*/bin/javac.exe"}},
-        {"python", "Python", "python", {"python"}, {"python3", "python", "py"}, {"--version"},
-         {"%LOCALAPPDATA%/Programs/Python/Python*/python.exe"}},
-        {"node", "Node.js", "javascript", {"javascript", "typescript"}, {"node"}, {"--version"},
-         {"%ProgramFiles%/nodejs/node.exe"}},
-    };
-    return specs;
+const std::vector<ToolSpec>& catalog() {
+    return detail::toolCatalog();
 }
 
 std::string lowercase(std::string text) {
@@ -300,9 +255,21 @@ std::string locateVisualStudioCl() {
 #ifdef _WIN32
 ProcessResult runProcess(const std::string& exe, const std::vector<std::string>& args, int timeoutMs) {
     ProcessResult result;
-    std::string commandLine = "\"" + exe + "\"";
+    std::string commandLine;
+    std::string argPart;
     for (const auto& arg : args) {
-        commandLine += " \"" + arg + "\"";
+        argPart += " \"" + arg + "\"";
+    }
+    const std::string lowerExe = lowercase(exe);
+    const bool isBatch = lowerExe.size() >= 4 &&
+                         (lowerExe.substr(lowerExe.size() - 4) == ".cmd" ||
+                          lowerExe.substr(lowerExe.size() - 4) == ".bat");
+    if (isBatch) {
+        // Batch files must be launched through cmd.exe; CreateProcess cannot load
+        // .cmd/.bat as an executable image directly.
+        commandLine = "cmd.exe /d /s /c \"\"" + exe + "\"" + argPart + "\"";
+    } else {
+        commandLine = "\"" + exe + "\"" + argPart;
     }
 
     SECURITY_ATTRIBUTES sa{};
@@ -439,7 +406,12 @@ std::string CompilerDetector::findOnPath(const std::string& name) {
 #ifdef _WIN32
     const char separator = ';';
     const std::string lower = lowercase(name);
-    const bool hasExtension = lower.size() > 4 && lower.substr(lower.size() - 4) == ".exe";
+    const auto endsWith = [&lower](const char* suffix) {
+        const size_t length = std::strlen(suffix);
+        return lower.size() >= length && lower.compare(lower.size() - length, length, suffix) == 0;
+    };
+    const bool hasExtension = endsWith(".exe") || endsWith(".cmd") || endsWith(".bat") ||
+                              endsWith(".com") || endsWith(".ps1");
 #else
     const char separator = ':';
     const bool hasExtension = true;
@@ -449,7 +421,10 @@ std::string CompilerDetector::findOnPath(const std::string& name) {
     suffixes.emplace_back();
     if (!hasExtension) {
 #ifdef _WIN32
+        // Prefer real executables, then npm/scoop style batch shims.
         suffixes.push_back(".exe");
+        suffixes.push_back(".cmd");
+        suffixes.push_back(".bat");
 #endif
     }
 
@@ -490,6 +465,8 @@ void CompilerDetector::refresh(bool probeVersions) {
         info.name = spec.name;
         info.language = spec.language;
         info.languages = spec.languages;
+        info.kind = spec.kind;
+        info.args = spec.args;
         info.source = "not found";
 
         std::string executable;
@@ -524,7 +501,8 @@ void CompilerDetector::refresh(bool probeVersions) {
             info.available = true;
             info.executable = executable;
             info.source = source;
-            if (probeVersions) {
+            const bool canProbe = !spec.versionArgs.empty() || spec.id == "cl";
+            if (probeVersions && canProbe) {
                 const ProcessResult probe = runProcess(executable, spec.versionArgs, 3000);
                 if (probe.started) {
                     info.version = extractVersion(probe.output);
