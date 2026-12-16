@@ -129,6 +129,22 @@ void ContinuityPanel::refresh() {
     if (st.engineAvailable) {
         engineLine = "**Continuity " + mdEscape(st.engineVersion) + "**  \xe2\x80\xa2  `" +
                      mdEscape(st.libraryPath) + "`";
+        std::string caps;
+        if (st.capUtf16) {
+            caps += "utf16 ";
+        }
+        if (st.capCallback) {
+            caps += "callback ";
+        }
+        if (st.capMultiCursor) {
+            caps += "multi-cursor ";
+        }
+        if (st.capBranchingUndo) {
+            caps += "branching-undo ";
+        }
+        if (!caps.empty()) {
+            engineLine += "\n\n`ABI 1." + std::to_string(st.abiMinor) + " caps: " + caps + "`";
+        }
     } else {
         engineLine = "**Unavailable**  \xe2\x80\x94  " + mdEscape(st.loadError);
     }
@@ -146,6 +162,18 @@ void ContinuityPanel::refresh() {
         if (st.caretValid) {
             noteLine += "  \xe2\x80\xa2  caret `" + std::to_string(st.caretLine) + ":" +
                         std::to_string(st.caretByteInLine) + "`";
+        }
+        if (st.caretCount > 1) {
+            noteLine += "  \xe2\x80\xa2  carets **" + std::to_string(st.caretCount) + "**";
+        }
+        noteLine += "  \xe2\x80\xa2  deltas **" + std::to_string(st.deltaCount) + "**";
+        if (st.capBranchingUndo) {
+            noteLine += "  \xe2\x80\xa2  undo **" + std::to_string(st.undoSteps) +
+                        "** / redo **" + std::to_string(st.redoSteps) + "**";
+        }
+        if (st.callbackAnomalies > 0) {
+            noteLine += "  \xe2\x80\xa2  callback anomalies **" +
+                        std::to_string(st.callbackAnomalies) + "**";
         }
     } else {
         noteLine = "`Waiting for the active Zep buffer...`";

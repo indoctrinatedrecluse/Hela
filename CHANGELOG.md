@@ -3,6 +3,12 @@
 All notable changes to **Hela** will be documented in this file.
 
 ## [Unreleased]
+- Continuity integration expansion: the bridge now negotiates and surfaces the engine's ABI capability flags (UTF-16, change-callback, multi-cursor, branching-undo) in the panel and status.
+- Continuity multi-cursor mirroring: every Zep cursor offset (main + extra cursors) is forwarded into the engine carets via a new `activeCursorByteOffsets()` bridge accessor and a vector-based `ContinuityBridge::sync` overload (collapsing to a single caret when the engine lacks `CAP_MULTI_CURSOR`).
+- New Continuity uses beyond the notes journal: a `deltas_since`-backed edit-activity feed (cumulative delta count plus a bounded ring of recent engine deltas) and a branching undo/redo revision timeline (`undoNote` / `redoNote` / `redoAlternateNote`) exposed through the Command Palette and the `hela.continuity_undo` / `hela.continuity_redo` Raven Script actions, which time-travel the note and push the resulting text back into Zep.
+- Continuity bridge hardening: registered the engine change callback and cross-check the callback revision against the engine revision after every mirrored patch, recording and surfacing any anomaly; a fresh edit invalidates the redo branch and history steps are checkpointed so a crash recovers the revision landed on.
+- Zep–Raven bridge hardening: `R_EVENT_TEXT` now rejects UTF-16 surrogate halves and out-of-range scalars so `encodeUtf8` can never emit invalid UTF-8 that would poison the buffer and make Continuity skip mirroring the whole document.
+- Added a ContinuityBridge test covering capability surfacing, multi-caret mirroring, the delta activity feed, callback verification, and branching undo/redo.
 
 ## [v0.1.2] - 2026-12-16
 - Added a rounded BYOK AI chat with OpenAI-compatible, Gemini, Anthropic, DeepSeek, OpenRouter, and Ollama providers, encrypted API-key storage, endpoint configuration, model discovery, streaming responses, reasoning, and configurable tool permissions.

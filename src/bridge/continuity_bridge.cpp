@@ -35,6 +35,13 @@ bool ContinuityBridge::init() {
     m_patchCount = 0;
     m_resetCount = 0;
     m_resyncCount = 0;
+    m_callbackCount = 0;
+    m_callbackAnomalies = 0;
+    m_deltaCount = 0;
+    m_recentDeltas.clear();
+    m_caretCount = 0;
+    m_undoSteps = 0;
+    m_redoSteps = 0;
     m_dirtySinceCheckpoint = false;
     m_lastCheckpointMs = 0;
     m_caretValid = false;
@@ -60,11 +67,23 @@ bool ContinuityBridge::init() {
     m_libraryPath = continuity::ContinuityEngine::libraryPath();
     m_loadError = continuity::ContinuityEngine::loadError();
     m_engineVersion.clear();
+    m_abiMinor = 0;
+    m_capUtf16 = m_capCallback = m_capMultiCursor = m_capBranchingUndo = false;
     if (m_engineAvailable) {
         if (const auto caps = continuity::ContinuityEngine::capabilities()) {
             m_engineVersion = caps->versionString();
+            m_abiMinor = caps->abiMinor;
+            m_capUtf16 = (caps->flags & CONTINUITY_ENGINE_CAP_UTF16) != 0;
+            m_capCallback = (caps->flags & CONTINUITY_ENGINE_CAP_CALLBACK) != 0;
+            m_capMultiCursor = (caps->flags & CONTINUITY_ENGINE_CAP_MULTI_CURSOR) != 0;
+            m_capBranchingUndo = (caps->flags & CONTINUITY_ENGINE_CAP_BRANCHING_UNDO) != 0;
         }
-        logger()->info("Continuity: engine {} loaded from {}", m_engineVersion, m_libraryPath);
+        logger()->info("Continuity: engine {} loaded from {} (caps{}{}{}{})",
+                       m_engineVersion, m_libraryPath,
+                       m_capUtf16 ? " utf16" : "",
+                       m_capCallback ? " callback" : "",
+                       m_capMultiCursor ? " multi-cursor" : "",
+                       m_capBranchingUndo ? " branching-undo" : "");
     } else {
         logger()->warn("Continuity: engine unavailable ({}) — keystroke journaling disabled",
                        m_loadError);
@@ -105,6 +124,15 @@ void ContinuityBridge::setWorkspace(const std::filesystem::path& dir) {
 
 void ContinuityBridge::sync(const std::string& noteName, const std::string& text,
                             std::optional<size_t> caretByteOffset) {
+    std::vector<size_t> carets;
+    if (caretByteOffset) {
+        carets.push_back(*caretByteOffset);
+    }
+    sync(noteName, text, carets);
+}
+
+void ContinuityBridge::sync(const std::string& noteName, const std::string& text,
+                            const std::vector<size_t>& caretOffsets) {
     m_lastError.clear();
     if (!m_config.continuityEnabled) {
         m_lastMode = "disabled";
@@ -157,23 +185,24 @@ void ContinuityBridge::sync(const std::string& noteName, const std::string& text
             m_dirtySinceCheckpoint = true; // persist the renamed note on the next checkpoint
         }
         m_lastMode = "in-sync";
-        applyCaret(caretByteOffset, text);
+        applyCarets(caretOffsets, text);
         return;
     }
 
     if (!m_noteActive || effectiveNote != m_noteName) {
         resetEngine(effectiveNote, text, timestamp, false);
-        applyCaret(caretByteOffset, text);
+        applyCarets(caretOffsets, text);
         return;
     }
 
     const auto patch = continuity::computePatch(m_syncedText, text);
     if (!patch) {
         m_lastMode = "in-sync";
-        applyCaret(caretByteOffset, text);
+        applyCarets(caretOffsets, text);
         return;
     }
 
+    const uint64_t revisionBeforePatch = m_revision;
     if (applyPatchToEngine(*patch, text, timestamp)) {
         m_syncedText = text;
         if (const auto revision = m_engine.revision()) {
@@ -186,13 +215,19 @@ void ContinuityBridge::sync(const std::string& noteName, const std::string& text
             m_store->appendPatch(m_revision, timestamp, m_noteName, patch->offset,
                                  patch->removedBytes, patch->inserted);
         }
+        // New ABI use: read back the engine deltas for this revision range as an activity
+        // feed, and cross-check the change callback against the engine revision.
+        observeEngineActivity(revisionBeforePatch, m_revision);
+        // A fresh edit invalidates any redo branch we had stepped back into.
+        m_redoSteps = 0;
+        ++m_undoSteps;
     } else {
         // Verification failed: recreate the engine from the authoritative editor text.
         logger()->warn("Continuity: incremental mirror failed ({}); resyncing from editor text",
                        m_lastError);
         resetEngine(effectiveNote, text, timestamp, true);
     }
-    applyCaret(caretByteOffset, text);
+    applyCarets(caretOffsets, text);
 }
 
 bool ContinuityBridge::resetEngine(const std::string& noteName, const std::string& text,
@@ -207,6 +242,9 @@ bool ContinuityBridge::resetEngine(const std::string& noteName, const std::strin
     m_noteActive = true;
     m_syncedText = text;
     m_dirtySinceCheckpoint = true;
+    // A freshly (re)opened engine has no undo/redo branch to step through.
+    m_undoSteps = 0;
+    m_redoSteps = 0;
     ++m_resetCount;
     if (countAsResync) {
         ++m_resyncCount;
@@ -223,6 +261,11 @@ bool ContinuityBridge::openEngineFromText(const std::string& text, uint64_t revi
     if (!m_engine.open(text, revision, &error)) {
         m_lastError = error.empty() ? std::string("continuity_engine_create_utf8 failed") : error;
         return false;
+    }
+    // Register the post-mutation callback so the engine reports each accepted revision.
+    // The callback only records the revision: re-entering the engine here is an ABI error.
+    if (m_capCallback) {
+        m_engine.setChangeCallback([this](uint64_t) { ++m_callbackCount; });
     }
     return true;
 }
@@ -285,6 +328,138 @@ bool ContinuityBridge::applyCaret(std::optional<size_t> caretByteOffset, const s
     m_caretLine = pos.line;
     m_caretByteInLine = pos.byteInLine;
     return true;
+}
+
+bool ContinuityBridge::applyCarets(const std::vector<size_t>& caretOffsets, const std::string& text) {
+    if (caretOffsets.empty() || !m_engine.isOpen()) {
+        m_caretValid = false;
+        m_caretCount = 0;
+        return false;
+    }
+
+    // Normalise: clamp to the text, back up to a scalar boundary, drop duplicates, sort.
+    std::vector<size_t> offsets;
+    offsets.reserve(caretOffsets.size());
+    for (const size_t raw : caretOffsets) {
+        const auto pos = continuity::positionForByteOffset(text, std::min(raw, text.size()));
+        offsets.push_back(continuity::byteOffsetForPosition(text, pos));
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+
+    std::vector<continuity::EngineCaret> carets;
+    carets.reserve(offsets.size());
+    for (const size_t offset : offsets) {
+        const auto pos = continuity::positionForByteOffset(text, offset);
+        carets.push_back(continuity::EngineCaret{pos.line, pos.byteInLine});
+    }
+
+    // Without CAP_MULTI_CURSOR the engine only tracks one caret: mirror the primary (last).
+    if (!m_capMultiCursor && carets.size() > 1) {
+        carets = {carets.back()};
+    }
+    if (!m_engine.setCarets(carets)) {
+        m_caretValid = false;
+        m_caretCount = 0;
+        return false;
+    }
+    m_caretCount = carets.size();
+    m_caretValid = true;
+    m_caretLine = carets.front().line;
+    m_caretByteInLine = carets.front().byteInLine;
+    return true;
+}
+
+void ContinuityBridge::observeEngineActivity(uint64_t sinceRevision, uint64_t expectedRevision) {
+    // deltas_since: surface the engine's own record of what changed as an activity feed.
+    if (const auto deltas = m_engine.deltasSince(sinceRevision)) {
+        for (const auto& delta : *deltas) {
+            ContinuityDelta entry;
+            entry.revision = expectedRevision;
+            entry.at = delta.at;
+            entry.removedBytes = delta.removedBytes;
+            entry.insertedBytes = delta.insertedBytes;
+            m_recentDeltas.push_back(entry);
+            ++m_deltaCount;
+        }
+        // Keep only the most recent handful for the panel readout.
+        constexpr size_t kMaxRecent = 8;
+        if (m_recentDeltas.size() > kMaxRecent) {
+            m_recentDeltas.erase(m_recentDeltas.begin(),
+                                 m_recentDeltas.end() - static_cast<long>(kMaxRecent));
+        }
+    }
+
+    // Hardening: when the engine reports accepted revisions through the change callback,
+    // the callback revision must match the engine revision after a mutation. A mismatch
+    // means we observed a revision the engine never confirmed, so flag it (the authoritative
+    // snapshot check in applyPatchToEngine already guards correctness).
+    if (m_capCallback && m_engine.callbackRevision() != expectedRevision) {
+        ++m_callbackAnomalies;
+        logger()->warn("Continuity: change callback revision {} != engine revision {}",
+                       m_engine.callbackRevision(), expectedRevision);
+    }
+}
+
+std::optional<std::string> ContinuityBridge::stepHistory(bool forward, bool alternate) {
+    if (!m_config.continuityEnabled || !m_engineAvailable || !m_noteActive || !m_engine.isOpen()) {
+        return std::nullopt;
+    }
+    if (!m_capBranchingUndo) {
+        m_lastError = "engine does not advertise branching undo";
+        return std::nullopt;
+    }
+    const int64_t timestamp = nowMs();
+    bool ok = false;
+    if (forward) {
+        ok = alternate ? m_engine.redoAlternate(timestamp) : m_engine.redo(timestamp);
+    } else {
+        ok = m_engine.undo(timestamp);
+    }
+    if (!ok) {
+        m_lastError = std::string(forward ? (alternate ? "redo_alternate" : "redo") : "undo") +
+                      " failed: " + continuity::ContinuityEngine::lastError();
+        m_lastMode = "history-end";
+        return std::nullopt;
+    }
+    const auto text = m_engine.text();
+    if (!text) {
+        m_lastError = "history step produced no snapshot";
+        return std::nullopt;
+    }
+    m_syncedText = *text;
+    if (const auto revision = m_engine.revision()) {
+        m_revision = *revision;
+    }
+    if (forward) {
+        if (m_redoSteps > 0) {
+            --m_redoSteps;
+        }
+        ++m_undoSteps;
+    } else {
+        if (m_undoSteps > 0) {
+            --m_undoSteps;
+        }
+        ++m_redoSteps;
+    }
+    m_dirtySinceCheckpoint = true;
+    m_lastMode = forward ? (alternate ? "redo-alt" : "redo") : "undo";
+    // Persist the time-travelled note so a crash recovers the revision we landed on.
+    checkpointInternal(timestamp);
+    logger()->info("Continuity: {} to rev {} ({} bytes)", m_lastMode, m_revision, m_syncedText.size());
+    return m_syncedText;
+}
+
+std::optional<std::string> ContinuityBridge::undoNote() {
+    return stepHistory(false, false);
+}
+
+std::optional<std::string> ContinuityBridge::redoNote() {
+    return stepHistory(true, false);
+}
+
+std::optional<std::string> ContinuityBridge::redoAlternateNote() {
+    return stepHistory(true, true);
 }
 
 bool ContinuityBridge::checkpoint(int64_t timestampMs) {
@@ -374,12 +549,24 @@ ContinuityStatus ContinuityBridge::status() const {
     snapshot.engineVersion = m_engineVersion;
     snapshot.libraryPath = m_libraryPath;
     snapshot.loadError = m_loadError;
+    snapshot.abiMinor = m_abiMinor;
+    snapshot.capUtf16 = m_capUtf16;
+    snapshot.capCallback = m_capCallback;
+    snapshot.capMultiCursor = m_capMultiCursor;
+    snapshot.capBranchingUndo = m_capBranchingUndo;
     snapshot.noteActive = m_noteActive;
     snapshot.noteName = m_noteName;
     snapshot.revision = m_revision;
     snapshot.patchCount = m_patchCount;
     snapshot.resetCount = m_resetCount;
     snapshot.resyncCount = m_resyncCount;
+    snapshot.callbackCount = m_callbackCount;
+    snapshot.callbackAnomalies = m_callbackAnomalies;
+    snapshot.deltaCount = m_deltaCount;
+    snapshot.recentDeltas = m_recentDeltas;
+    snapshot.caretCount = m_caretCount;
+    snapshot.undoSteps = m_undoSteps;
+    snapshot.redoSteps = m_redoSteps;
     snapshot.journalEntries = m_store ? m_store->journalEntryCount() : 0;
     snapshot.lastCheckpointMs = m_lastCheckpointMs;
     snapshot.checkpointIntervalMs = m_config.continuityCheckpointMs;

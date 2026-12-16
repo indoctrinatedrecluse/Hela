@@ -5,7 +5,7 @@ This document tracks the phased implementation plan for **Hela**, moving from a 
 ---
 
 ## Next Release (v0.2.0)
-- **Integration expansion and bridge hardening:** incorporate additional components from Zep, Raven, and Continuity that Hela has not used yet, inspect and harden the existing Zep–Raven and Continuity bridges, and find additional uses for Continuity beyond its current notes journal role.
+- **Integration expansion and bridge hardening:** ✅ *delivered* — Continuity's unused C ABI is now wired in: negotiated capability flags (UTF-16, callback, multi-cursor, branching-undo) surface in the panel/status, every Zep cursor is mirrored into the engine carets (`activeCursorByteOffsets()` + a vector `sync` overload), a `deltas_since` edit-activity feed and a branching undo/redo revision timeline (`undoNote`/`redoNote`/`redoAlternateNote`, reachable from the Command Palette and `hela.continuity_undo`/`_redo`) give Continuity roles beyond the notes journal, and the bridge is hardened with change-callback revision verification plus redo-branch invalidation. The Zep–Raven bridge now rejects invalid UTF-8 codepoints (surrogates / out-of-range) at the input edge. *Remaining:* continue adopting further unused Zep/Raven components (e.g. Zep split/window model, Raven node-graph/timeline/shader widgets) and deepen Continuity uses (UTF-16 mirroring path, per-revision diff gutter).
 - **Cinematic background:** an animated, atmospheric Helheim backdrop behind the editor workspace.
 - **Thematic installer:** a styled installer experience matching Hela's Norse-mythos identity.
 - **Auto-updater:** built-in update checks and in-app release downloads.

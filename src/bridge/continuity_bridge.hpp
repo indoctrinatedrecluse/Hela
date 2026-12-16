@@ -10,8 +10,18 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace hela {
+
+/// One engine-reported edit delta (continuity_engine_deltas_since) summarised for the
+/// panel's activity readout: how many bytes were inserted/removed and where.
+struct ContinuityDelta {
+    uint64_t revision = 0;
+    size_t at = 0;
+    size_t removedBytes = 0;
+    size_t insertedBytes = 0;
+};
 
 /// Snapshot of the Continuity bridge for the Raven panel, status bar, and logs.
 struct ContinuityStatus {
@@ -21,12 +31,29 @@ struct ContinuityStatus {
     std::string engineVersion;
     std::string libraryPath;
     std::string loadError;
+    // Negotiated ABI capabilities (continuity_engine_capabilities flags).
+    uint16_t abiMinor = 0;
+    bool capUtf16 = false;
+    bool capCallback = false;
+    bool capMultiCursor = false;
+    bool capBranchingUndo = false;
     bool noteActive = false;
     std::string noteName;
     uint64_t revision = 0;
     uint64_t patchCount = 0;
     uint64_t resetCount = 0;
     uint64_t resyncCount = 0;
+    // Change-callback verification: engine-accepted revisions observed via the callback.
+    uint64_t callbackCount = 0;
+    uint64_t callbackAnomalies = 0;
+    // deltas_since activity feed.
+    uint64_t deltaCount = 0;
+    std::vector<ContinuityDelta> recentDeltas;
+    // Multi-cursor mirroring.
+    size_t caretCount = 0;
+    // Branching undo/redo timeline depth (engine revisions we can step back/forward to).
+    uint64_t undoSteps = 0;
+    uint64_t redoSteps = 0;
     size_t journalEntries = 0;
     int64_t lastCheckpointMs = 0;
     int checkpointIntervalMs = 0;
@@ -71,6 +98,18 @@ public:
     void sync(const std::string& noteName, const std::string& text,
               std::optional<size_t> caretByteOffset = std::nullopt);
 
+    /// Multi-cursor mirror: same as sync() but forwards every Zep cursor byte offset
+    /// into the engine carets (CAP_MULTI_CURSOR). Offsets are clamped/deduped internally.
+    void sync(const std::string& noteName, const std::string& text,
+              const std::vector<size_t>& caretOffsets);
+
+    /// Step the engine one revision back/forward through its branching undo history and
+    /// adopt the resulting text as the journaled note. Returns the new note text so the
+    /// caller can push it back into Zep, or std::nullopt when the step was unavailable.
+    std::optional<std::string> undoNote();
+    std::optional<std::string> redoNote();
+    std::optional<std::string> redoAlternateNote();
+
     /// Flush a durable snapshot now (on demand, on shutdown, and on interval ticks).
     bool checkpoint(int64_t nowMs);
 
@@ -97,6 +136,13 @@ private:
     bool applyPatchToEngine(const continuity::TextPatch& patch, const std::string& afterText,
                             int64_t timestampMs);
     bool applyCaret(std::optional<size_t> caretByteOffset, const std::string& text);
+    /// Mirror every Zep cursor offset into the engine carets (multi-cursor).
+    bool applyCarets(const std::vector<size_t>& caretOffsets, const std::string& text);
+    /// Record the engine deltas produced since `sinceRevision` into the activity feed and
+    /// cross-check the change callback revision against the engine revision (hardening).
+    void observeEngineActivity(uint64_t sinceRevision, uint64_t expectedRevision);
+    /// Step the branching undo history and adopt the resulting text; `forward` selects redo.
+    std::optional<std::string> stepHistory(bool forward, bool alternate);
     bool checkpointInternal(int64_t timestampMs);
     /// Archive a still-unclaimed recovered note before the active journal moves on to
     /// another note; the pending recovery stays available for Restore Last Note.
@@ -111,6 +157,12 @@ private:
     std::string m_engineVersion;
     std::string m_libraryPath;
     std::string m_loadError;
+    // Negotiated capability flags (see CONTINUITY_ENGINE_CAP_*).
+    uint16_t m_abiMinor = 0;
+    bool m_capUtf16 = false;
+    bool m_capCallback = false;
+    bool m_capMultiCursor = false;
+    bool m_capBranchingUndo = false;
 
     std::optional<continuity::RecoveredNote> m_pendingRecovery;
     bool m_pendingRecoveryArchived = false;
@@ -123,6 +175,17 @@ private:
     uint64_t m_patchCount = 0;
     uint64_t m_resetCount = 0;
     uint64_t m_resyncCount = 0;
+    // Change-callback verification counters.
+    uint64_t m_callbackCount = 0;
+    uint64_t m_callbackAnomalies = 0;
+    // deltas_since activity feed (bounded ring of the most recent engine deltas).
+    uint64_t m_deltaCount = 0;
+    std::vector<ContinuityDelta> m_recentDeltas;
+    // Multi-cursor mirroring: number of carets pushed on the last sync.
+    size_t m_caretCount = 0;
+    // Branching undo/redo timeline depth tracked across history steps.
+    uint64_t m_undoSteps = 0;
+    uint64_t m_redoSteps = 0;
     int64_t m_lastCheckpointMs = 0;
     bool m_dirtySinceCheckpoint = false;
 

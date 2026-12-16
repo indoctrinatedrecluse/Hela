@@ -425,6 +425,8 @@ bool HelaApp::init() {
         {"hela.open_palette", [this]() { openCommandPalette(); }},
         {"hela.continuity_checkpoint", [this]() { checkpointContinuity(); }},
         {"hela.continuity_restore", [this]() { restoreRecoveredNote(); }},
+        {"hela.continuity_undo", [this]() { undoContinuityRevision(); }},
+        {"hela.continuity_redo", [this]() { redoContinuityRevision(); }},
         {"hela.extensions_reload", [this]() { reloadExtensions(); }},
         {"hela.extensions_scan", [this]() { rescanCompilers(); }},
         {"hela.notifications_clear", [this]() { clearNotifications(); }},
@@ -954,6 +956,8 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Reload Lua & Raven Scripts", "Plugins", "plugins/*.lua, ui.rvs", [this]() { reloadPlugins(); }});
     entries.push_back({"Continuity: Checkpoint Note Now", "Notes", "Flush snapshot + journal", [this]() { checkpointContinuity(); }});
     entries.push_back({"Continuity: Restore Recovered Note", "Notes", "Crash recovery", [this]() { restoreRecoveredNote(); }});
+    entries.push_back({"Continuity: Undo Revision", "Notes", "Step back through the journal", [this]() { undoContinuityRevision(); }});
+    entries.push_back({"Continuity: Redo Revision", "Notes", "Step forward through the journal", [this]() { redoContinuityRevision(); }});
     entries.push_back({"Problems: Show Panel", "View", "Diagnostics", [this]() { showProblemsPanel(); }});
     entries.push_back({"Notifications: Show Panel", "View", "Editor notification journal", [this]() { showNotificationsPanel(); }});
     entries.push_back({"Notifications: Clear All", "View", "Reset notification log", [this]() { clearNotifications(); }});
@@ -1485,7 +1489,8 @@ void HelaApp::syncContinuity() {
     if (generation != m_lastContinuityGeneration || caret != m_lastContinuityCaret) {
         m_lastContinuityGeneration = generation;
         m_lastContinuityCaret = caret;
-        m_continuity->sync(m_bridge->activeBufferName(), m_bridge->activeBufferText(), caret);
+        m_continuity->sync(m_bridge->activeBufferName(), m_bridge->activeBufferText(),
+                           m_bridge->activeCursorByteOffsets());
         if (m_continuityPanel) {
             m_continuityPanel->refresh();
         }
@@ -1542,6 +1547,36 @@ void HelaApp::restoreRecoveredNote() {
     updateStatusBar();
     if (m_continuityPanel) {
         m_continuityPanel->refresh();
+    }
+}
+
+void HelaApp::undoContinuityRevision() {
+    if (!m_continuity || !m_bridge) {
+        return;
+    }
+    if (auto text = m_continuity->undoNote()) {
+        m_bridge->setActiveBufferText(*text);
+        m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
+        m_lastContinuityCaret.reset();
+        updateStatusBar();
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
+    }
+}
+
+void HelaApp::redoContinuityRevision() {
+    if (!m_continuity || !m_bridge) {
+        return;
+    }
+    if (auto text = m_continuity->redoNote()) {
+        m_bridge->setActiveBufferText(*text);
+        m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
+        m_lastContinuityCaret.reset();
+        updateStatusBar();
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
     }
 }
 

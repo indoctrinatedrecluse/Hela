@@ -734,6 +734,20 @@ std::optional<size_t> ZepRavenBridge::activeCursorByteOffset() {
     return std::nullopt;
 }
 
+std::vector<size_t> ZepRavenBridge::activeCursorByteOffsets() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_editor) {
+        return {};
+    }
+    auto* win = m_editor->GetActiveWindow();
+    if (!win) {
+        return {};
+    }
+    const long index = win->GetBufferCursor().Index();
+    const size_t mainOffset = index >= 0 ? static_cast<size_t>(index) : 0;
+    return allCursorOffsetsLocked(mainOffset);
+}
+
 void ZepRavenBridge::setActiveBufferText(const std::string& text) {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -2002,16 +2016,24 @@ int ZepRavenBridge::handleEvent(const REvent* event) {
             if (!mode || event->codepoint < 32) {
                 break;
             }
+            // Hardening: reject UTF-16 surrogate halves and out-of-range scalars so
+            // encodeUtf8 never emits invalid UTF-8 (which would poison the buffer and make
+            // Continuity skip mirroring the whole document as non-UTF-8).
+            const uint32_t codepoint = event->codepoint;
+            if ((codepoint >= 0xD800u && codepoint <= 0xDFFFu) || codepoint > 0x10FFFFu) {
+                logger()->warn("Zep-Raven: dropped invalid text codepoint U+{:04X}", codepoint);
+                break;
+            }
             const uint32_t mods = mapModifiers(event->modifiers);
             if (mods & (Zep::ModifierKey::Ctrl | Zep::ModifierKey::Alt)) {
                 break;
             }
             if (!m_extraCursors.empty()) {
-                insertTextAtAllCursorsLocked(encodeUtf8(event->codepoint));
+                insertTextAtAllCursorsLocked(encodeUtf8(codepoint));
                 handled = R_TRUE;
                 break;
             }
-            mode->AddKeyPress(event->codepoint, mods);
+            mode->AddKeyPress(codepoint, mods);
             handled = R_TRUE;
             break;
         }

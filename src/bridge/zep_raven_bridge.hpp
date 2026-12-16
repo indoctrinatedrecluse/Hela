@@ -53,6 +53,9 @@ public:
 
     uint64_t documentGeneration() const { return m_documentGeneration.load(); }
     std::optional<size_t> activeCursorByteOffset();
+    /// Every cursor byte offset in the active buffer (main + extra cursors), sorted and
+    /// deduped. Used to mirror Zep's multi-cursor state into Continuity's engine carets.
+    std::vector<size_t> activeCursorByteOffsets();
 
     // ---- presentation / zoom ----
     float fontSize() const { return m_fontSize; }

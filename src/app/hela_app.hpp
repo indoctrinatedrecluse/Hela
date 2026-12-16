@@ -107,6 +107,8 @@ private:
     void updateNotificationStatus();
     void syncContinuity();
     void checkpointContinuity();
+    void undoContinuityRevision();
+    void redoContinuityRevision();
     void restoreRecoveredNote();
     void refreshProblems(bool force = false);
 

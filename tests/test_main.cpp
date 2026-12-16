@@ -756,6 +756,74 @@ TEST_CASE("ContinuityBridge mirrors Zep-style edits into the engine and journal"
     std::filesystem::remove_all(workspace);
 }
 
+TEST_CASE("ContinuityBridge surfaces capabilities, multi-caret mirroring, deltas and branching undo",
+          "[continuity][bridge]") {
+    using namespace hela::continuity;
+    if (!ContinuityEngine::isAvailable()) {
+        SKIP("Continuity engine DLL unavailable: " + ContinuityEngine::loadError());
+    }
+
+    const auto workspace = makeContinuityTempWorkspace("caps");
+    hela::HelaConfig config;
+    config.continuityCheckpointMs = 60000;
+
+    hela::ContinuityBridge bridge(config, workspace);
+    REQUIRE(bridge.init());
+
+    auto status = bridge.status();
+    REQUIRE(status.engineAvailable);
+    // The pinned SDK advertises UTF-16 + change-callback support at minimum.
+    REQUIRE(status.capUtf16);
+    REQUIRE(status.capCallback);
+
+    // Seed the note, then edit it so the engine records deltas and a callback revision.
+    bridge.sync("Helheim.md", "alpha", 0);
+    REQUIRE(bridge.status().resetCount == 1);
+
+    bridge.sync("Helheim.md", "alpha beta", 5);
+    status = bridge.status();
+    REQUIRE(status.lastMode == "patch");
+    REQUIRE(status.patchCount == 1);
+    REQUIRE(status.deltaCount >= 1);
+    REQUIRE_FALSE(status.recentDeltas.empty());
+    REQUIRE(status.callbackCount >= 1);
+    // Hardening cross-check: no anomaly means the callback revision matched the engine.
+    REQUIRE(status.callbackAnomalies == 0);
+    const uint64_t undoDepthAfterEdit = status.undoSteps;
+    REQUIRE(undoDepthAfterEdit >= 1);
+
+    // Multi-cursor mirroring: several Zep cursor offsets collapse into engine carets.
+    const std::string text = "alpha beta";
+    bridge.sync("Helheim.md", text, std::vector<size_t>{0, 5, 10, 5});
+    status = bridge.status();
+    REQUIRE(status.lastMode == "in-sync");
+    REQUIRE(status.caretValid);
+    if (status.capMultiCursor) {
+        REQUIRE(status.caretCount == 3); // 0, 5, 10 after clamping + dedupe
+    } else {
+        REQUIRE(status.caretCount == 1);
+    }
+
+    // Branching undo/redo timeline steps the engine and hands the note text back to Zep.
+    if (status.capBranchingUndo) {
+        const auto undone = bridge.undoNote();
+        REQUIRE(undone.has_value());
+        REQUIRE(*undone == "alpha");
+        REQUIRE(bridge.status().redoSteps >= 1);
+
+        const auto redone = bridge.redoNote();
+        REQUIRE(redone.has_value());
+        REQUIRE(*redone == text);
+
+        // Stepping back again returns to the seed text.
+        const auto undoneAgain = bridge.undoNote();
+        REQUIRE(undoneAgain.has_value());
+        REQUIRE(*undoneAgain == "alpha");
+    }
+
+    std::filesystem::remove_all(workspace);
+}
+
 TEST_CASE("ContinuityBridge archives an unclaimed recovered note and keeps it restorable",
           "[continuity][bridge]") {
     using namespace hela::continuity;
