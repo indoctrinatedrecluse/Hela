@@ -29,7 +29,7 @@ bool HelaApp::init() {
 
     Rid window = Rwindow_create(
         "Hela", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
-    m_bridge = std::make_unique<ZepRavenBridge>(window);
+    m_bridge = std::make_unique<ZepRavenBridge>(window, m_config);
 
     Rwindow_set_content(window, m_bridge->widget());
     Rwidget_focus(m_bridge->widget());
@@ -43,8 +43,10 @@ int HelaApp::run() {
         return 1;
     }
 
-    while (Rwait_frame(-1.0)) {
-        // Frame loop driven by Raven; Zep bridge ticks/renders via custom widget callbacks.
+    while (Rwait_frame(0.05)) {
+        if (m_bridge) {
+            m_bridge->tick();
+        }
     }
 
     return 0;

@@ -2,7 +2,10 @@
 
 #include "core/config.hpp"
 #include "core/logger.hpp"
+#include "git/git_service.hpp"
 #include "lsp/json_rpc.hpp"
+#include "lsp/lsp_transport.hpp"
+#include "search/fuzzy_matcher.hpp"
 #include "syntax/tree_sitter_session.hpp"
 
 #include <zep/buffer.h>
@@ -10,6 +13,9 @@
 #include <zep/editor.h>
 
 #include <filesystem>
+#include <future>
+
+extern "C" const TSLanguage* tree_sitter_cpp();
 
 TEST_CASE("HelaConfig parses TOML overrides and preserves defaults", "[config]") {
     const std::string toml = R"(
@@ -60,11 +66,50 @@ TEST_CASE("LSP JSON-RPC framing round-trips multiple messages", "[lsp]") {
     REQUIRE_FALSE(hela::lsp::tryPopMessage(stream).has_value());
 }
 
-TEST_CASE("TreeSitterSession initializes cleanly without a language", "[syntax]") {
+TEST_CASE("LspTransport executes async tasks on Asio worker thread", "[lsp]") {
+    hela::lsp::LspTransport transport;
+    transport.start();
+    REQUIRE(transport.isRunning());
+
+    std::promise<int> done;
+    auto fut = done.get_future();
+    transport.post([&done]() {
+        done.set_value(42);
+    });
+
+    REQUIRE(fut.get() == 42);
+    transport.stop();
+    REQUIRE_FALSE(transport.isRunning());
+}
+
+TEST_CASE("TreeSitterSession parses C++ source with tree-sitter-cpp", "[syntax]") {
     hela::syntax::TreeSitterSession session;
-    REQUIRE_FALSE(session.hasLanguage());
-    REQUIRE_FALSE(session.parse("int main() { return 0; }"));
-    REQUIRE(session.tree() == nullptr);
+    REQUIRE(session.setLanguage(tree_sitter_cpp()));
+    REQUIRE(session.hasLanguage());
+    REQUIRE(session.parse("int main() { return 0; }"));
+    REQUIRE(session.tree() != nullptr);
+
+    TSNode root = ts_tree_root_node(session.tree());
+    REQUIRE(std::string_view(ts_node_type(root)) == "translation_unit");
+    REQUIRE_FALSE(ts_node_has_error(root));
+}
+
+TEST_CASE("GitService discovers current repository branch", "[git]") {
+    hela::git::GitService git;
+    const auto branch = git.currentBranch(std::filesystem::current_path());
+    REQUIRE(branch.has_value());
+    REQUIRE_FALSE(branch->empty());
+}
+
+TEST_CASE("FuzzyMatcher scores boundary matches higher than scattered matches", "[search]") {
+    const auto exactBoundary = hela::search::fuzzyScore("zrb", "zep_raven_bridge.cpp");
+    const auto scattered = hela::search::fuzzyScore("zrb", "z_something_r_other_b.txt");
+    const auto miss = hela::search::fuzzyScore("xyz", "src/main.cpp");
+
+    REQUIRE(exactBoundary.has_value());
+    REQUIRE(scattered.has_value());
+    REQUIRE(*exactBoundary > *scattered);
+    REQUIRE_FALSE(miss.has_value());
 }
 
 TEST_CASE("Zep headless editor initializes buffer with ZepDisplayNull", "[zep]") {

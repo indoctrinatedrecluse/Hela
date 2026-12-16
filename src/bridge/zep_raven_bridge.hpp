@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/config.hpp"
+
 #include <Raven.h>
 #include <zep/editor.h>
 
@@ -11,10 +13,10 @@ namespace hela {
 class ZepDisplayRaven;
 
 /// Adapter bridging Zep's headless editor core with Raven's custom widget drawing,
-/// font metrics, input routing, and clipboard.
+/// font metrics, input routing, focus/refresh lifecycle, and clipboard.
 class ZepRavenBridge : public Zep::IZepComponent {
 public:
-    explicit ZepRavenBridge(Rid window);
+    ZepRavenBridge(Rid window, const HelaConfig& config);
     ~ZepRavenBridge();
 
     ZepRavenBridge(const ZepRavenBridge&) = delete;
@@ -25,6 +27,9 @@ public:
 
     /// Access the underlying Zep editor instance.
     Zep::ZepEditor& editor() { return *m_editor; }
+
+    /// Polls Zep for cursor blink / pending refresh and invalidates the Raven widget when needed.
+    void tick();
 
     // IZepComponent
     void Notify(std::shared_ptr<Zep::ZepMessage> message) override;
@@ -40,6 +45,7 @@ private:
 
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
+    bool m_focused = true;
     std::mutex m_mutex;
     // Owned by ZepEditor (ZepEditor::~ZepEditor() deletes m_pDisplay).
     ZepDisplayRaven* m_display = nullptr;

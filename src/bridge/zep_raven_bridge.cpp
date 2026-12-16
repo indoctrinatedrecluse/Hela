@@ -1,7 +1,10 @@
 #include "bridge/zep_raven_bridge.hpp"
+#include "core/logger.hpp"
 
 #include <zep/display.h>
 #include <zep/mode.h>
+#include <zep/mode_standard.h>
+#include <zep/mode_vim.h>
 #include <zep/tab_window.h>
 #include <zep/window.h>
 
@@ -109,8 +112,11 @@ public:
     }
 
     void SetPixelHeight(int height) override {
-        m_pixelHeight = std::max(height, 6);
-        InvalidateCharCache();
+        const int clamped = std::max(height, 6);
+        if (m_pixelHeight != clamped) {
+            m_pixelHeight = clamped;
+            InvalidateCharCache();
+        }
     }
 
     Zep::NVec2f GetTextSize(const uint8_t* pBegin, const uint8_t* pEnd = nullptr) const override {
@@ -140,18 +146,20 @@ private:
 
 class ZepDisplayRaven final : public Zep::ZepDisplay {
 public:
-    ZepDisplayRaven()
-        : m_font(Rfont_get_monospace()) {}
+    explicit ZepDisplayRaven(float defaultFontSize)
+        : m_font(Rfont_get_monospace()) {
+        m_defaultTextSize = std::max(defaultFontSize, 8.0f);
+    }
 
     void beginFrame(RPainter* painter) {
         m_painter = painter;
-        m_hasClip = false;
+        m_clipDepth = 0;
     }
 
     void endFrame() {
-        if (m_painter && m_hasClip) {
+        while (m_painter && m_clipDepth > 0) {
             Rdraw_pop_clip_rect(m_painter);
-            m_hasClip = false;
+            --m_clipDepth;
         }
         m_painter = nullptr;
     }
@@ -194,14 +202,14 @@ public:
         if (!m_painter) {
             return;
         }
-        if (m_hasClip) {
+        if (m_clipDepth > 0) {
             Rdraw_pop_clip_rect(m_painter);
-            m_hasClip = false;
+            --m_clipDepth;
         }
         if (rc.Width() > 0.0f && rc.Height() > 0.0f) {
             Rdraw_push_clip_rect(m_painter, rc.topLeftPx.x, rc.topLeftPx.y,
                                  rc.Width(), rc.Height());
-            m_hasClip = true;
+            ++m_clipDepth;
         }
     }
 
@@ -217,21 +225,24 @@ public:
 private:
     Rid m_font = R_INVALID_ID;
     RPainter* m_painter = nullptr;
-    bool m_hasClip = false;
+    int m_clipDepth = 0;
 };
 
-ZepRavenBridge::ZepRavenBridge(Rid window)
+ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
     : m_window(window)
-    , m_display(new ZepDisplayRaven())
+    , m_display(new ZepDisplayRaven(config.fontSize))
     , m_editor(std::make_unique<Zep::ZepEditor>(
           m_display, std::filesystem::current_path(),
           Zep::ZepEditorFlags::DisableThreads)) {
     m_editor->RegisterCallback(this);
+    m_editor->SetGlobalMode(config.vimMode ? Zep::ZepMode_Vim::StaticName()
+                                           : Zep::ZepMode_Standard::StaticName());
+
     m_editor->InitWithText(
         "welcome.md",
         "# Hela (Zep + Raven POC)\n\n"
         "Modal Vim editing powered by Zep, rendered in Raven.\n"
-        "Press `i` to insert, `Esc` for Normal mode, `:help` for Zep commands.\n");
+        "Press `i` to insert, `Esc` for Normal mode, `:q` to quit.\n");
 
     m_widget = Rwidget_create(R_WIDGET_CUSTOM);
     Rwidget_set_focusable(m_widget, R_TRUE);
@@ -246,6 +257,19 @@ ZepRavenBridge::~ZepRavenBridge() {
     }
 }
 
+void ZepRavenBridge::tick() {
+    bool needsRedraw = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_editor && m_editor->RefreshRequired()) {
+            needsRedraw = true;
+        }
+    }
+    if (needsRedraw && m_widget != R_INVALID_ID) {
+        Rwidget_invalidate(m_widget);
+    }
+}
+
 void ZepRavenBridge::Notify(std::shared_ptr<Zep::ZepMessage> message) {
     if (!message) {
         return;
@@ -257,6 +281,12 @@ void ZepRavenBridge::Notify(std::shared_ptr<Zep::ZepMessage> message) {
         message->handled = true;
     } else if (message->messageId == Zep::Msg::SetClipBoard) {
         Rclipboard_set_text(message->str.c_str());
+        message->handled = true;
+    } else if (message->messageId == Zep::Msg::RequestQuit) {
+        logger()->info("Zep requested quit; closing Raven window");
+        if (m_window != R_INVALID_ID) {
+            Rwindow_close(m_window);
+        }
         message->handled = true;
     }
 }
@@ -295,82 +325,102 @@ void ZepRavenBridge::handlePaint(RPainter* painter, float width, float height) {
 }
 
 int ZepRavenBridge::handleEvent(const REvent* event) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_editor) {
-        return R_FALSE;
+    int handled = R_FALSE;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_editor) {
+            return R_FALSE;
+        }
+
+        const Zep::NVec2f pos(event->local_x, event->local_y);
+
+        switch (event->type) {
+        case R_EVENT_FOCUS_GAINED:
+            m_focused = true;
+            m_editor->ResetCursorTimer();
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_FOCUS_LOST:
+            m_focused = false;
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_MOUSE_DOWN:
+            Rwidget_focus(m_widget);
+            m_editor->OnMouseDown(pos, mapMouseButton(event->button));
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_MOUSE_UP:
+            m_editor->OnMouseUp(pos, mapMouseButton(event->button));
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_MOUSE_MOVE:
+            m_editor->OnMouseMove(pos);
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_MOUSE_WHEEL:
+            m_editor->OnMouseWheel(pos, event->wheel_y);
+            handled = R_TRUE;
+            break;
+
+        case R_EVENT_KEY_DOWN: {
+            auto* win = m_editor->GetActiveWindow();
+            auto* mode = win ? win->GetBuffer().GetMode() : nullptr;
+            if (!mode) {
+                break;
+            }
+
+            const uint32_t mods = mapModifiers(event->modifiers);
+            const uint32_t extKey = mapSpecialKey(event->key);
+            if (extKey != Zep::ExtKeys::NONE) {
+                mode->AddKeyPress(extKey, mods);
+                handled = R_TRUE;
+                break;
+            }
+
+            if ((mods & (Zep::ModifierKey::Ctrl | Zep::ModifierKey::Alt)) &&
+                event->key >= R_KEY_A && event->key <= R_KEY_Z) {
+                const uint32_t ch = static_cast<uint32_t>('a' + (event->key - R_KEY_A));
+                mode->AddKeyPress(ch, mods);
+                handled = R_TRUE;
+                break;
+            }
+            if ((mods & Zep::ModifierKey::Ctrl) && event->key == R_KEY_LEFT_BRACKET) {
+                mode->AddKeyPress(Zep::ExtKeys::ESCAPE, Zep::ModifierKey::None);
+                handled = R_TRUE;
+                break;
+            }
+            break;
+        }
+
+        case R_EVENT_TEXT: {
+            auto* win = m_editor->GetActiveWindow();
+            auto* mode = win ? win->GetBuffer().GetMode() : nullptr;
+            if (!mode || event->codepoint < 32) {
+                break;
+            }
+            const uint32_t mods = mapModifiers(event->modifiers);
+            if (mods & (Zep::ModifierKey::Ctrl | Zep::ModifierKey::Alt)) {
+                break;
+            }
+            mode->AddKeyPress(event->codepoint, mods);
+            handled = R_TRUE;
+            break;
+        }
+
+        default:
+            break;
+        }
     }
 
-    const Zep::NVec2f pos(event->local_x, event->local_y);
-
-    switch (event->type) {
-    case R_EVENT_MOUSE_DOWN:
-        Rwidget_focus(m_widget);
-        m_editor->OnMouseDown(pos, mapMouseButton(event->button));
-        return R_TRUE;
-
-    case R_EVENT_MOUSE_UP:
-        m_editor->OnMouseUp(pos, mapMouseButton(event->button));
-        return R_TRUE;
-
-    case R_EVENT_MOUSE_MOVE:
-        m_editor->OnMouseMove(pos);
-        return R_TRUE;
-
-    case R_EVENT_MOUSE_WHEEL:
-        m_editor->OnMouseWheel(pos, event->wheel_y);
-        return R_TRUE;
-
-    case R_EVENT_KEY_DOWN: {
-        auto* win = m_editor->GetActiveWindow();
-        if (!win) {
-            return R_FALSE;
-        }
-        auto* mode = win->GetBuffer().GetMode();
-        if (!mode) {
-            return R_FALSE;
-        }
-
-        const uint32_t mods = mapModifiers(event->modifiers);
-        const uint32_t extKey = mapSpecialKey(event->key);
-        if (extKey != Zep::ExtKeys::NONE) {
-            mode->AddKeyPress(extKey, mods);
-            return R_TRUE;
-        }
-
-        // Handle Ctrl/Alt chorded ASCII keys that may not emit R_EVENT_TEXT.
-        if ((mods & (Zep::ModifierKey::Ctrl | Zep::ModifierKey::Alt)) &&
-            event->key >= R_KEY_A && event->key <= R_KEY_Z) {
-            const uint32_t ch = static_cast<uint32_t>('a' + (event->key - R_KEY_A));
-            mode->AddKeyPress(ch, mods);
-            return R_TRUE;
-        }
-        if ((mods & Zep::ModifierKey::Ctrl) && event->key == R_KEY_LEFT_BRACKET) {
-            mode->AddKeyPress(Zep::ExtKeys::ESCAPE, Zep::ModifierKey::None);
-            return R_TRUE;
-        }
-        return R_FALSE;
+    if (handled == R_TRUE && m_widget != R_INVALID_ID) {
+        Rwidget_invalidate(m_widget);
     }
-
-    case R_EVENT_TEXT: {
-        auto* win = m_editor->GetActiveWindow();
-        if (!win) {
-            return R_FALSE;
-        }
-        auto* mode = win->GetBuffer().GetMode();
-        if (!mode || event->codepoint < 32) {
-            return R_FALSE;
-        }
-        const uint32_t mods = mapModifiers(event->modifiers);
-        if (mods & (Zep::ModifierKey::Ctrl | Zep::ModifierKey::Alt)) {
-            return R_FALSE;
-        }
-        mode->AddKeyPress(event->codepoint, mods);
-        return R_TRUE;
-    }
-
-    default:
-        return R_FALSE;
-    }
+    return handled;
 }
 
 } // namespace hela

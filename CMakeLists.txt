@@ -37,7 +37,7 @@ set(RAVEN_BACKEND_VULKAN ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/raven)
 
 # ---------------------------------------------------------------------------
-# Third-Party: Foundation Stack (spdlog, nlohmann/json, toml++, tree-sitter, Catch2)
+# Third-Party: Foundation & Feature Stack
 # ---------------------------------------------------------------------------
 FetchContent_Declare(
     spdlog
@@ -65,21 +65,69 @@ FetchContent_Declare(
     GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
     GIT_TAG v0.24.7
     GIT_SHALLOW TRUE
-    SOURCE_SUBDIR lib
+)
+
+FetchContent_Declare(
+    tree_sitter_cpp
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-cpp.git
+    GIT_TAG v0.23.4
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    asio
+    GIT_REPOSITORY https://github.com/chriskohlhoff/asio.git
+    GIT_TAG asio-1-32-0
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    libgit2
+    GIT_REPOSITORY https://github.com/libgit2/libgit2.git
+    GIT_TAG v1.8.4
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    efsw
+    GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
+    GIT_TAG 1.4.1
+    GIT_SHALLOW TRUE
 )
 
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(JSON_BuildTests OFF CACHE INTERNAL "")
 
-FetchContent_MakeAvailable(spdlog nlohmann_json tomlplusplus)
+set(BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(USE_SSH OFF CACHE BOOL "" FORCE)
+set(USE_HTTPS OFF CACHE BOOL "" FORCE)
+set(USE_BUNDLED_ZLIB ON CACHE BOOL "" FORCE)
+
+set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(spdlog nlohmann_json tomlplusplus libgit2 efsw)
+
+# Standalone Asio (header-only)
+FetchContent_GetProperties(asio)
+if(NOT asio_POPULATED)
+    FetchContent_Populate(asio)
+endif()
+add_library(asio_standalone INTERFACE)
+target_include_directories(asio_standalone INTERFACE ${asio_SOURCE_DIR}/asio/include)
+target_compile_definitions(asio_standalone INTERFACE ASIO_STANDALONE)
+if(WIN32)
+    target_compile_definitions(asio_standalone INTERFACE _WIN32_WINNT=0x0A00)
+endif()
 
 # Tree-sitter C library
 FetchContent_GetProperties(tree_sitter)
 if(NOT tree_sitter_POPULATED)
     FetchContent_Populate(tree_sitter)
 endif()
-
 add_library(tree_sitter STATIC
     ${tree_sitter_SOURCE_DIR}/lib/src/lib.c
 )
@@ -89,6 +137,23 @@ target_include_directories(tree_sitter
     PRIVATE
         ${tree_sitter_SOURCE_DIR}/lib/src
 )
+
+# Tree-sitter C++ grammar
+FetchContent_GetProperties(tree_sitter_cpp)
+if(NOT tree_sitter_cpp_POPULATED)
+    FetchContent_Populate(tree_sitter_cpp)
+endif()
+add_library(tree_sitter_cpp STATIC
+    ${tree_sitter_cpp_SOURCE_DIR}/src/parser.c
+    ${tree_sitter_cpp_SOURCE_DIR}/src/scanner.c
+)
+target_include_directories(tree_sitter_cpp
+    PUBLIC
+        ${tree_sitter_cpp_SOURCE_DIR}/src
+    PRIVATE
+        ${tree_sitter_SOURCE_DIR}/lib/include
+)
+target_link_libraries(tree_sitter_cpp PUBLIC tree_sitter)
 
 if(HELA_BUILD_TESTS)
     FetchContent_Declare(
@@ -109,7 +174,10 @@ add_library(hela_core STATIC
     src/bridge/zep_raven_bridge.cpp
     src/core/config.cpp
     src/core/logger.cpp
+    src/git/git_service.cpp
     src/lsp/json_rpc.cpp
+    src/lsp/lsp_transport.cpp
+    src/search/fuzzy_matcher.cpp
     src/syntax/tree_sitter_session.cpp
 )
 
@@ -117,6 +185,7 @@ target_include_directories(hela_core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zep/include
+        ${libgit2_SOURCE_DIR}/include
 )
 
 target_link_libraries(hela_core
@@ -126,7 +195,11 @@ target_link_libraries(hela_core
         spdlog::spdlog
         nlohmann_json::nlohmann_json
         tomlplusplus::tomlplusplus
+        asio_standalone
+        libgit2package
+        efsw-static
         tree_sitter
+        tree_sitter_cpp
 )
 
 if(MSVC)
