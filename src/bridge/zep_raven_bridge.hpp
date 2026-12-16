@@ -41,7 +41,8 @@ private:
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
     std::mutex m_mutex;
-    std::unique_ptr<ZepDisplayRaven> m_display;
+    // Owned by ZepEditor (ZepEditor::~ZepEditor() deletes m_pDisplay).
+    ZepDisplayRaven* m_display = nullptr;
     std::unique_ptr<Zep::ZepEditor> m_editor;
 };
 

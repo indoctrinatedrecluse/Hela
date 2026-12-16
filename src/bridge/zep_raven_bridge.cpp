@@ -222,9 +222,9 @@ private:
 
 ZepRavenBridge::ZepRavenBridge(Rid window)
     : m_window(window)
-    , m_display(std::make_unique<ZepDisplayRaven>())
+    , m_display(new ZepDisplayRaven())
     , m_editor(std::make_unique<Zep::ZepEditor>(
-          m_display.get(), std::filesystem::current_path(),
+          m_display, std::filesystem::current_path(),
           Zep::ZepEditorFlags::DisableThreads)) {
     m_editor->RegisterCallback(this);
     m_editor->InitWithText(

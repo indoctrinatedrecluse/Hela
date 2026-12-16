@@ -1,0 +1,66 @@
+#include "core/config.hpp"
+#include "core/logger.hpp"
+
+#include <toml++/toml.hpp>
+
+#include <fstream>
+#include <sstream>
+
+namespace hela {
+
+HelaConfig HelaConfig::fromTomlString(const std::string& tomlText) {
+    HelaConfig cfg;
+    if (tomlText.empty()) {
+        return cfg;
+    }
+
+    try {
+        toml::table tbl = toml::parse(tomlText);
+
+        if (auto win = tbl["window"].as_table()) {
+            if (auto w = (*win)["width"].value<int64_t>()) {
+                cfg.windowWidth = static_cast<int>(*w);
+            }
+            if (auto h = (*win)["height"].value<int64_t>()) {
+                cfg.windowHeight = static_cast<int>(*h);
+            }
+        }
+
+        if (auto ed = tbl["editor"].as_table()) {
+            if (auto fs = (*ed)["font_size"].value<double>()) {
+                cfg.fontSize = static_cast<float>(*fs);
+            }
+            if (auto tw = (*ed)["tab_width"].value<int64_t>()) {
+                cfg.tabWidth = static_cast<int>(*tw);
+            }
+            if (auto vm = (*ed)["vim_mode"].value<bool>()) {
+                cfg.vimMode = *vm;
+            }
+            if (auto th = (*ed)["theme"].value<std::string>()) {
+                cfg.theme = *th;
+            }
+        }
+    } catch (const toml::parse_error& err) {
+        logger()->warn("Failed to parse TOML config: {}", err.description());
+    }
+
+    return cfg;
+}
+
+HelaConfig HelaConfig::loadFromFile(const std::filesystem::path& path) {
+    if (!std::filesystem::exists(path)) {
+        return HelaConfig{};
+    }
+
+    std::ifstream in(path, std::ios::in | std::ios::binary);
+    if (!in) {
+        logger()->warn("Could not open config file: {}", path.string());
+        return HelaConfig{};
+    }
+
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return fromTomlString(ss.str());
+}
+
+} // namespace hela
