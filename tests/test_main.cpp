@@ -1,5 +1,9 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include "bridge/continuity_bridge.hpp"
+#include "continuity/continuity_engine.hpp"
+#include "continuity/continuity_store.hpp"
+#include "continuity/text_diff.hpp"
 #include "core/config.hpp"
 #include "core/logger.hpp"
 #include "git/git_service.hpp"
@@ -17,8 +21,13 @@
 #include <zep/display.h>
 #include <zep/editor.h>
 
+#include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <future>
+#include <iterator>
+#include <string>
+#include <vector>
 
 extern "C" const TSLanguage* tree_sitter_cpp();
 
@@ -244,3 +253,450 @@ TEST_CASE("LuaHost registers and invokes editor commands via sol2", "[script]") 
     REQUIRE(buffer == "HELLO");
     REQUIRE(opened == "helheim.txt");
 }
+
+TEST_CASE("HelaConfig parses Continuity journal settings", "[config][continuity]") {
+    const std::string toml = R"(
+        [continuity]
+        enabled = false
+        checkpoint_interval_ms = 5000
+        directory = ".hela/notes"
+    )";
+    const auto cfg = hela::HelaConfig::fromTomlString(toml);
+    REQUIRE_FALSE(cfg.continuityEnabled);
+    REQUIRE(cfg.continuityCheckpointMs == 5000);
+    REQUIRE(cfg.continuityDirectory == ".hela/notes");
+
+    const hela::HelaConfig defaults;
+    REQUIRE(defaults.continuityEnabled);
+    REQUIRE(defaults.continuityCheckpointMs == 2000);
+    REQUIRE(defaults.continuityDirectory == ".hela/continuity");
+}
+
+TEST_CASE("Continuity text diff computes minimal UTF-8 patches", "[continuity][text]") {
+    using namespace hela::continuity;
+
+    REQUIRE(isValidUtf8("hello \xCE\xB1\xE4\xB8\x96\xF0\x9F\x8C\x8D"));
+    REQUIRE(isValidUtf8(""));
+    REQUIRE_FALSE(isValidUtf8(std::string("\xFF\xFE", 2)));
+    REQUIRE_FALSE(isValidUtf8(std::string("\xC3\x28", 2)));
+    REQUIRE_FALSE(isValidUtf8(std::string("\xE2\x82", 2)));
+    REQUIRE_FALSE(isValidUtf8(std::string("\xED\xA0\x80", 3))); // surrogate half
+
+    const auto insertion = computePatch("hello world", "hello brave world");
+    REQUIRE(insertion.has_value());
+    REQUIRE(insertion->offset == 6);
+    REQUIRE(insertion->removedBytes == 0);
+    REQUIRE(insertion->removedChars == 0);
+    REQUIRE(insertion->inserted == "brave ");
+
+    const auto replacement = computePatch("abc", "axc");
+    REQUIRE(replacement.has_value());
+    REQUIRE(replacement->offset == 1);
+    REQUIRE(replacement->removedBytes == 1);
+    REQUIRE(replacement->removedChars == 1);
+    REQUIRE(replacement->inserted == "x");
+
+    const auto deletion = computePatch("hello brave world", "hello world");
+    REQUIRE(deletion.has_value());
+    REQUIRE(deletion->offset == 6);
+    REQUIRE(deletion->removedBytes == 6);
+    REQUIRE(deletion->removedChars == 6);
+    REQUIRE(deletion->inserted.empty());
+
+    // Multi-byte scalars are never split: replacing beta touches only beta.
+    const std::string greekBefore = "\xCE\xB1\xCE\xB2\xCE\xB3"; // alpha beta gamma
+    const std::string greekAfter = "\xCE\xB1X\xCE\xB3";
+    const auto unicodePatch = computePatch(greekBefore, greekAfter);
+    REQUIRE(unicodePatch.has_value());
+    REQUIRE(unicodePatch->offset == 2);
+    REQUIRE(unicodePatch->removedBytes == 2);
+    REQUIRE(unicodePatch->removedChars == 1);
+    REQUIRE(unicodePatch->inserted == "X");
+
+    // Emoji (4-byte scalar) deletion counts as one DeleteBack call.
+    const std::string emojiBefore = "a\xF0\x9F\x98\x80" "b";
+    const auto emojiPatch = computePatch(emojiBefore, "ab");
+    REQUIRE(emojiPatch.has_value());
+    REQUIRE(emojiPatch->offset == 1);
+    REQUIRE(emojiPatch->removedBytes == 4);
+    REQUIRE(emojiPatch->removedChars == 1);
+
+    // Multi-line insertion and CRLF edits round-trip through applyPatch.
+    std::string multiline = "line1\nline2";
+    const auto newlinePatch = computePatch(multiline, "line1\nnew\nline2");
+    REQUIRE(newlinePatch.has_value());
+    REQUIRE(applyPatch(multiline, newlinePatch->offset, newlinePatch->removedBytes,
+                       newlinePatch->inserted));
+    REQUIRE(multiline == "line1\nnew\nline2");
+
+    std::string crlf = "a\r\nb";
+    const auto crlfPatch = computePatch(crlf, "a\r\nc");
+    REQUIRE(crlfPatch.has_value());
+    REQUIRE(crlfPatch->offset == 3);
+    REQUIRE(crlfPatch->removedBytes == 1);
+    REQUIRE(crlfPatch->inserted == "c");
+
+    REQUIRE_FALSE(applyPatch(crlf, 10, 1, "x"));
+    REQUIRE(crlf == "a\r\nb");
+    REQUIRE_FALSE(computePatch("same", "same").has_value());
+}
+
+TEST_CASE("Continuity position mapping matches ropey-style line coordinates", "[continuity][text]") {
+    using namespace hela::continuity;
+    const std::string text = "abc\ndef\n";
+    REQUIRE(positionForByteOffset(text, 0).line == 0);
+    REQUIRE(positionForByteOffset(text, 0).byteInLine == 0);
+    REQUIRE(positionForByteOffset(text, 3).line == 0);
+    REQUIRE(positionForByteOffset(text, 3).byteInLine == 3);
+    REQUIRE(positionForByteOffset(text, 4).line == 1);
+    REQUIRE(positionForByteOffset(text, 4).byteInLine == 0);
+    REQUIRE(positionForByteOffset(text, 8).line == 2); // trailing empty line
+    REQUIRE(positionForByteOffset(text, 8).byteInLine == 0);
+
+    for (size_t offset = 0; offset <= text.size(); ++offset) {
+        const auto pos = positionForByteOffset(text, offset);
+        REQUIRE(byteOffsetForPosition(text, pos) == offset);
+    }
+
+    const std::string crlf = "a\r\nb";
+    REQUIRE(positionForByteOffset(crlf, 3).line == 1);
+    REQUIRE(positionForByteOffset(crlf, 3).byteInLine == 0);
+    REQUIRE(positionForByteOffset(crlf, 2).line == 0);
+    REQUIRE(positionForByteOffset(crlf, 2).byteInLine == 2);
+    REQUIRE(byteOffsetForPosition(crlf, {1, 0}) == 3);
+
+    // Offsets inside a scalar back up to the preceding boundary.
+    const std::string emoji = "a\xF0\x9F\x98\x80" "b";
+    REQUIRE(positionForByteOffset(emoji, 3).byteInLine == 1);
+    REQUIRE(byteOffsetForPosition(emoji, {0, 3}) == 1);
+}
+
+TEST_CASE("ContinuityStore persists snapshots and replays journal patches", "[continuity][store]") {
+    using namespace hela::continuity;
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("hela-continuity-store-" + std::to_string(static_cast<long long>(stamp)));
+    std::filesystem::remove_all(root);
+
+    {
+        ContinuityStore store(root / "journal");
+        REQUIRE_FALSE(store.recover().has_value());
+
+        REQUIRE(store.checkpoint(10, 1000, "Helheim.md", "Hello"));
+        REQUIRE(store.appendPatch(11, 1100, "Helheim.md", 5, 0, " world"));
+        REQUIRE(store.appendPatch(12, 1200, "Helheim.md", 11, 0, "!"));
+        REQUIRE(store.journalEntryCount() == 2);
+
+        const auto recovered = store.recover();
+        REQUIRE(recovered.has_value());
+        REQUIRE(recovered->note == "Helheim.md");
+        REQUIRE(recovered->text == "Hello world!");
+        REQUIRE(recovered->revision == 12);
+        REQUIRE(recovered->journalEntries == 2);
+
+        // Checkpoint consolidates the journal; recovery still yields the same note.
+        REQUIRE(store.checkpoint(12, 2000, "Helheim.md", "Hello world!"));
+        REQUIRE(store.journalEntryCount() == 0);
+        const auto consolidated = store.recover();
+        REQUIRE(consolidated.has_value());
+        REQUIRE(consolidated->text == "Hello world!");
+        REQUIRE(consolidated->journalEntries == 0);
+
+        // A torn trailing journal line (crash mid-write) keeps the complete prior entries.
+        REQUIRE(store.appendPatch(13, 2100, "Helheim.md", 12, 0, "\nMore"));
+        {
+            std::ofstream torn(store.journalPath(),
+                               std::ios::out | std::ios::app | std::ios::binary);
+            torn << "{\"format\":1,\"rev\":14,\"offset\":1";
+        }
+        const auto tornRecovered = store.recover();
+        REQUIRE(tornRecovered.has_value());
+        REQUIRE(tornRecovered->text == "Hello world!\nMore");
+        REQUIRE(tornRecovered->revision == 13);
+        REQUIRE(tornRecovered->journalEntries == 1);
+
+        // Archiving preserves unclaimed notes under sanitized file names.
+        const auto archived =
+            store.archiveNote(RecoveredNote{"../evil note.md", "recovered text", 7, 0});
+        REQUIRE(archived.has_value());
+        REQUIRE(archived->filename().string() == "recovered-evil_note.md-rev7.md");
+        REQUIRE(std::filesystem::exists(*archived));
+    }
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("ContinuityEngine drives the C ABI when the SDK library is available",
+          "[continuity][engine]") {
+    using namespace hela::continuity;
+    if (!ContinuityEngine::isAvailable()) {
+        SKIP("Continuity engine DLL unavailable: " + ContinuityEngine::loadError());
+    }
+
+    const auto caps = ContinuityEngine::capabilities();
+    REQUIRE(caps.has_value());
+    REQUIRE(caps->abiMajor == CONTINUITY_ENGINE_ABI_MAJOR);
+    REQUIRE((caps->flags & CONTINUITY_ENGINE_CAP_UTF16) != 0);
+    REQUIRE((caps->flags & CONTINUITY_ENGINE_CAP_CALLBACK) != 0);
+    REQUIRE(caps->versionString().find("ABI 1.") != std::string::npos);
+
+    ContinuityEngine engine;
+    std::vector<uint64_t> callbackRevisions;
+    engine.setChangeCallback([&](uint64_t revision) { callbackRevisions.push_back(revision); });
+
+    REQUIRE(engine.open("hello", 7));
+    REQUIRE(engine.revision().has_value());
+    REQUIRE(engine.revision().value() == 7);
+    REQUIRE(engine.text().has_value());
+    REQUIRE(engine.text().value() == "hello");
+
+    REQUIRE(engine.setCarets({{0, 5}}));
+    REQUIRE(engine.insertUtf8(" world", 1000));
+    REQUIRE(engine.text().value() == "hello world");
+    REQUIRE(engine.revision().value() == 8);
+    REQUIRE(engine.callbackRevision() == 8);
+    REQUIRE(engine.callbackCount() == 1);
+    REQUIRE(callbackRevisions.size() == 1);
+    REQUIRE(callbackRevisions.back() == 8);
+
+    const auto afterInsertCarets = engine.carets();
+    REQUIRE(afterInsertCarets.has_value());
+    REQUIRE(afterInsertCarets->size() == 1);
+    REQUIRE(afterInsertCarets->front().byteInLine == 11);
+
+    const auto deltas = engine.deltasSince(7);
+    REQUIRE(deltas.has_value());
+    REQUIRE(deltas->size() == 1);
+    REQUIRE(deltas->front().at == 5);
+    REQUIRE(deltas->front().removedBytes == 0);
+    REQUIRE(deltas->front().insertedBytes == 6);
+
+    REQUIRE(engine.undo(2000));
+    REQUIRE(engine.text().value() == "hello");
+    REQUIRE(engine.redo(3000));
+    REQUIRE(engine.text().value() == "hello world");
+
+    // DeleteBack removes exactly one Unicode scalar per call.
+    REQUIRE(engine.open("a\xCE\xB2" "c", 20)); // a, beta (2 bytes), c
+    REQUIRE(engine.setCarets({{0, 4}}));
+    REQUIRE(engine.deleteBackward(2100));
+    REQUIRE(engine.text().value() == "a\xCE\xB2");
+    REQUIRE(engine.deleteBackward(2200));
+    REQUIRE(engine.text().value() == "a");
+
+    // Invalid UTF-8 is rejected with a descriptive error.
+    std::string error;
+    REQUIRE_FALSE(engine.open(std::string("\xFF\xFE", 2), 0, &error));
+    REQUIRE_FALSE(error.empty());
+    REQUIRE_FALSE(engine.isOpen());
+}
+
+namespace {
+
+std::filesystem::path makeContinuityTempWorkspace(const std::string& label) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto dir =
+        std::filesystem::temp_directory_path() /
+        ("hela-" + label + "-" + std::to_string(static_cast<long long>(stamp)));
+    std::filesystem::remove_all(dir);
+    std::filesystem::create_directories(dir);
+    return dir;
+}
+
+} // namespace
+
+TEST_CASE("ContinuityBridge mirrors Zep-style edits into the engine and journal",
+          "[continuity][bridge]") {
+    using namespace hela::continuity;
+    if (!ContinuityEngine::isAvailable()) {
+        SKIP("Continuity engine DLL unavailable: " + ContinuityEngine::loadError());
+    }
+
+    const auto workspace = makeContinuityTempWorkspace("bridge");
+    hela::HelaConfig config;
+    config.continuityCheckpointMs = 60000;
+
+    {
+        hela::ContinuityBridge bridge(config, workspace);
+        REQUIRE(bridge.init());
+        auto status = bridge.status();
+        REQUIRE(status.engineAvailable);
+        REQUIRE(status.enabled);
+
+        const std::vector<std::string> edits = {
+            "# Helheim\n\nFirst note.",
+            "# Helheim\n\nFirst note. Typed!",
+            "# Helheim\n\nFirst typed note!",
+            "# Helheim\n\nFirst typed note!\n\n- item one\n- item two",
+            "# Helheim\n\nFirst typed note!\n\n- item grown\n- item two",
+            "Umlaut: h\xC3\xA9llo \xE2\x80\x94 \xE4\xB8\x96\xE7\x95\x8C \xF0\x9F\x8C\x8D\r\nCRLF line",
+            "Umlaut: h\xC3\xA9llo \xE2\x80\x94 \xE4\xB8\x96\xE7\x95\x8C \xF0\x9F\x8C\x8D\r\nCRLF l",
+        };
+
+        std::string text = edits.front();
+        bridge.sync("Helheim.md", text, 0);
+        status = bridge.status();
+        REQUIRE(status.noteActive);
+        REQUIRE(status.noteName == "Helheim.md");
+        REQUIRE(status.resetCount == 1);
+        REQUIRE(status.patchCount == 0);
+
+        for (size_t i = 1; i < edits.size(); ++i) {
+            const std::string& next = edits[i];
+            const size_t caretOffset = next.size() / 2;
+            bridge.sync("Helheim.md", next, caretOffset);
+            status = bridge.status();
+            REQUIRE(status.lastMode == "patch");
+            REQUIRE(status.resyncCount == 0);
+            REQUIRE(status.patchCount == i);
+            REQUIRE(status.lastError.empty());
+            text = next;
+
+            const auto expectedCaret = positionForByteOffset(text, caretOffset);
+            REQUIRE(status.caretValid);
+            REQUIRE(status.caretLine == expectedCaret.line);
+            REQUIRE(status.caretByteInLine == expectedCaret.byteInLine);
+        }
+
+        // Caret-only updates stay in-sync and keep engine carets in tandem.
+        bridge.sync("Helheim.md", text, 0);
+        status = bridge.status();
+        REQUIRE(status.lastMode == "in-sync");
+        REQUIRE(status.caretValid);
+        REQUIRE(status.caretLine == 0);
+        REQUIRE(status.caretByteInLine == 0);
+
+        // Journal entries since the last checkpoint replay to the exact buffer text.
+        RecoveredNote recovered;
+        {
+            ContinuityStore reader(workspace / config.continuityDirectory);
+            const auto rec = reader.recover();
+            REQUIRE(rec.has_value());
+            recovered = *rec;
+        }
+        REQUIRE(recovered.note == "Helheim.md");
+        REQUIRE(recovered.text == text);
+        REQUIRE(recovered.revision == status.revision);
+        REQUIRE(recovered.journalEntries == edits.size() - 1);
+
+        // Interval ticks only checkpoint once the cadence elapses and the note is dirty.
+        const int64_t lastCheckpoint = bridge.status().lastCheckpointMs;
+        REQUIRE_FALSE(bridge.tick(lastCheckpoint + 10));
+        REQUIRE(bridge.tick(lastCheckpoint + config.continuityCheckpointMs + 1));
+        REQUIRE(bridge.status().journalEntries == 0);
+        REQUIRE_FALSE(bridge.tick(lastCheckpoint + config.continuityCheckpointMs + 2));
+
+        // Non-UTF-8 buffers are skipped without corrupting the journal.
+        bridge.sync("binary.bin", std::string("\xFF\xFE\x00", 3));
+        status = bridge.status();
+        REQUIRE(status.lastMode == "skipped");
+        REQUIRE_FALSE(status.lastError.empty());
+        REQUIRE(status.noteName == "Helheim.md");
+
+        // Switching notes snapshots the new note and keeps revisions monotonic.
+        bridge.sync("other.md", "Second note body");
+        status = bridge.status();
+        REQUIRE(status.noteName == "other.md");
+        REQUIRE(status.resetCount == 2);
+        REQUIRE(status.revision > recovered.revision);
+        REQUIRE(bridge.checkpoint(hela::ContinuityBridge::nowMs()));
+        REQUIRE(bridge.status().journalEntries == 0);
+    }
+
+    // A fresh bridge on the same workspace recovers the last snapshot and continues its journal.
+    {
+        hela::ContinuityBridge reopened(config, workspace);
+        REQUIRE(reopened.init());
+        REQUIRE(reopened.hasPendingRecovery());
+        REQUIRE(reopened.pendingRecoveryNote() == "other.md");
+        REQUIRE(reopened.pendingRecoveryText() == "Second note body");
+        const uint64_t recoveredRevision = reopened.status().recoveredRevision;
+
+        REQUIRE(reopened.acceptRecovery());
+        REQUIRE_FALSE(reopened.hasPendingRecovery());
+        reopened.sync("other.md", "Second note body", std::nullopt);
+        REQUIRE(reopened.status().lastMode == "in-sync");
+        REQUIRE(reopened.status().revision == recoveredRevision);
+
+        reopened.sync("other.md", "Second note body, edited");
+        REQUIRE(reopened.status().lastMode == "patch");
+        REQUIRE(reopened.status().patchCount == 1);
+        REQUIRE(reopened.checkpoint(hela::ContinuityBridge::nowMs()));
+
+        ContinuityStore reader(workspace / config.continuityDirectory);
+        const auto rec = reader.recover();
+        REQUIRE(rec.has_value());
+        REQUIRE(rec->text == "Second note body, edited");
+        REQUIRE(rec->revision == recoveredRevision + 1);
+    }
+    std::filesystem::remove_all(workspace);
+}
+
+TEST_CASE("ContinuityBridge archives an unclaimed recovered note and keeps it restorable",
+          "[continuity][bridge]") {
+    using namespace hela::continuity;
+    if (!ContinuityEngine::isAvailable()) {
+        SKIP("Continuity engine DLL unavailable: " + ContinuityEngine::loadError());
+    }
+
+    const auto workspace = makeContinuityTempWorkspace("archive");
+    hela::HelaConfig config;
+    {
+        hela::ContinuityBridge first(config, workspace);
+        REQUIRE(first.init());
+        first.sync("Helheim.md", "Recover me", 0);
+        REQUIRE(first.checkpoint(hela::ContinuityBridge::nowMs()));
+    }
+    {
+        hela::ContinuityBridge second(config, workspace);
+        REQUIRE(second.init());
+        REQUIRE(second.hasPendingRecovery());
+        REQUIRE(second.pendingRecoveryNote() == "Helheim.md");
+
+        // Editor opens a different note while the recovered note is still unclaimed.
+        second.sync("other.md", "Fresh note", 0);
+        REQUIRE(second.status().noteName == "other.md");
+
+        // The recovered bytes are archived to disk, but the note stays pending so
+        // Raven's Restore Last Note action keeps working for the rest of the session.
+        REQUIRE(second.hasPendingRecovery());
+        REQUIRE(second.pendingRecoveryNote() == "Helheim.md");
+        REQUIRE(second.pendingRecoveryText() == "Recover me");
+        REQUIRE(second.statusBarSummary().find("recovered note pending") != std::string::npos);
+
+        const auto archived =
+            workspace / config.continuityDirectory / "recovered-Helheim.md-rev1.md";
+        REQUIRE(std::filesystem::exists(archived));
+        std::ifstream in(archived, std::ios::in | std::ios::binary);
+        const std::string content((std::istreambuf_iterator<char>(in)),
+                                  std::istreambuf_iterator<char>());
+        REQUIRE(content == "Recover me");
+
+        // Journaling continues for the active note without dropping the pending recovery.
+        second.sync("other.md", "Fresh note, more", 0);
+        REQUIRE(second.status().lastMode == "patch");
+        REQUIRE(second.hasPendingRecovery());
+
+        // Restoring adopts the recovered content and renames the journal to the active buffer.
+        REQUIRE(second.acceptRecovery());
+        REQUIRE_FALSE(second.hasPendingRecovery());
+        second.sync("other.md", "Recover me", 0);
+        REQUIRE(second.status().lastMode == "in-sync");
+        REQUIRE(second.status().noteName == "other.md");
+        REQUIRE(second.status().revision == 1);
+        REQUIRE(second.checkpoint(hela::ContinuityBridge::nowMs()));
+
+        ContinuityStore reader(workspace / config.continuityDirectory);
+        const auto rec = reader.recover();
+        REQUIRE(rec.has_value());
+        REQUIRE(rec->note == "other.md");
+        REQUIRE(rec->text == "Recover me");
+        REQUIRE(rec->revision == 1);
+    }
+    std::filesystem::remove_all(workspace);
+}
+
+
+
+
+

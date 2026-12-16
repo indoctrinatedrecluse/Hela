@@ -37,6 +37,58 @@ set(RAVEN_BACKEND_VULKAN ON CACHE BOOL "" FORCE)
 add_subdirectory(third_party/raven)
 
 # ---------------------------------------------------------------------------
+# Third-Party: Continuity (Embeddable crash-safe notes engine, C ABI v1)
+# ---------------------------------------------------------------------------
+option(HELA_ENABLE_CONTINUITY "Wire the Continuity notes engine bridge" ON)
+option(HELA_FETCH_CONTINUITY_SDK "Download the Continuity C ABI SDK DLL when missing" ON)
+set(HELA_CONTINUITY_SDK_VERSION "0.2.41" CACHE STRING "Continuity SDK release version")
+set(HELA_CONTINUITY_SDK_SHA256 "311448bc1be133198e4741f02ab4190c8fb3f8601aed9b2da8da53cdd62b1708"
+    CACHE STRING "SHA-256 of the Continuity Windows C archive")
+set(HELA_CONTINUITY_DLL "" CACHE FILEPATH "Path to continuity_engine.dll (auto-detected or fetched)")
+set(HELA_CONTINUITY_HEADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/continuity/include")
+
+if(HELA_ENABLE_CONTINUITY)
+    if(NOT HELA_CONTINUITY_DLL)
+        foreach(_continuity_candidate
+            "$ENV{HELA_CONTINUITY_DLL}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/continuity/sdk/continuity_engine.dll"
+            "${CMAKE_CURRENT_SOURCE_DIR}/third_party/continuity/bin/continuity_engine.dll"
+            "${CMAKE_CURRENT_SOURCE_DIR}/build/continuity-sdk/continuity_engine.dll"
+        )
+            if(_continuity_candidate)
+                file(TO_CMAKE_PATH "${_continuity_candidate}" _continuity_candidate_cmake)
+                if(EXISTS "${_continuity_candidate_cmake}")
+                    set(HELA_CONTINUITY_DLL "${_continuity_candidate_cmake}" CACHE FILEPATH
+                        "Path to continuity_engine.dll (auto-detected or fetched)" FORCE)
+                    break()
+                endif()
+            endif()
+        endforeach()
+    endif()
+
+    if(WIN32 AND NOT HELA_CONTINUITY_DLL AND HELA_FETCH_CONTINUITY_SDK)
+        FetchContent_Declare(
+            continuity_sdk
+            URL https://github.com/jatoran/continuity/releases/download/sdk-v${HELA_CONTINUITY_SDK_VERSION}/continuity-engine-c-${HELA_CONTINUITY_SDK_VERSION}-windows-x86_64.zip
+            URL_HASH SHA256=${HELA_CONTINUITY_SDK_SHA256}
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(continuity_sdk)
+        if(EXISTS "${continuity_sdk_SOURCE_DIR}/continuity_engine.dll")
+            set(HELA_CONTINUITY_DLL "${continuity_sdk_SOURCE_DIR}/continuity_engine.dll" CACHE FILEPATH
+                "Path to continuity_engine.dll (auto-detected or fetched)" FORCE)
+        endif()
+    endif()
+
+    if(HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
+        message(STATUS "Continuity: engine DLL = ${HELA_CONTINUITY_DLL}")
+    else()
+        message(STATUS "Continuity: engine DLL not found; the bridge reports unavailable at runtime "
+                       "(set HELA_CONTINUITY_DLL or place continuity_engine.dll next to the executable)")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Third-Party: Foundation & Feature Stack
 # ---------------------------------------------------------------------------
 FetchContent_Declare(
@@ -230,7 +282,11 @@ endif()
 # ---------------------------------------------------------------------------
 add_library(hela_core STATIC
     src/app/hela_app.cpp
+    src/bridge/continuity_bridge.cpp
     src/bridge/zep_raven_bridge.cpp
+    src/continuity/continuity_engine.cpp
+    src/continuity/continuity_store.cpp
+    src/continuity/text_diff.cpp
     src/core/config.cpp
     src/core/logger.cpp
     src/git/git_service.cpp
@@ -246,6 +302,7 @@ add_library(hela_core STATIC
     src/terminal/terminal_widget.cpp
     src/ui/about_dialog.cpp
     src/ui/command_palette.cpp
+    src/ui/continuity_panel.cpp
     src/ui/git_studio_panel.cpp
     src/ui/particle_overlay.cpp
 )
@@ -254,6 +311,7 @@ target_include_directories(hela_core
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zep/include
+        ${HELA_CONTINUITY_HEADER_DIR}
         ${libgit2_SOURCE_DIR}/include
 )
 
@@ -272,7 +330,12 @@ target_link_libraries(hela_core
         vterm
         lua
         sol2_headers
+        ${CMAKE_DL_LIBS}
 )
+
+if(HELA_ENABLE_CONTINUITY AND HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
+    target_compile_definitions(hela_core PUBLIC HELA_CONTINUITY_DLL_PATH="${HELA_CONTINUITY_DLL}")
+endif()
 
 if(MSVC)
     target_compile_options(hela_core PRIVATE /W4 /utf-8)
@@ -302,6 +365,14 @@ target_link_libraries(hela
         hela_core
 )
 
+if(HELA_ENABLE_CONTINUITY AND HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
+    add_custom_command(TARGET hela POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${HELA_CONTINUITY_DLL}" "$<TARGET_FILE_DIR:hela>"
+        COMMENT "Copying continuity_engine.dll next to hela"
+    )
+endif()
+
 # ---------------------------------------------------------------------------
 # Hela Tests
 # ---------------------------------------------------------------------------
@@ -322,4 +393,12 @@ if(HELA_BUILD_TESTS)
         target_compile_options(hela_tests PRIVATE /W4 /utf-8)
     endif()
     add_test(NAME hela_unit_tests COMMAND hela_tests)
+
+    if(HELA_ENABLE_CONTINUITY AND HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
+        add_custom_command(TARGET hela_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${HELA_CONTINUITY_DLL}" "$<TARGET_FILE_DIR:hela_tests>"
+            COMMENT "Copying continuity_engine.dll next to hela_tests"
+        )
+    endif()
 endif()

@@ -1,6 +1,7 @@
 #include "bridge/zep_raven_bridge.hpp"
 #include "core/logger.hpp"
 
+#include <zep/buffer.h>
 #include <zep/display.h>
 #include <zep/mode.h>
 #include <zep/mode_standard.h>
@@ -278,6 +279,7 @@ bool ZepRavenBridge::openFile(const std::filesystem::path& path) {
         m_editor->EnsureWindow(*buf);
         m_editor->RequestRefresh();
     }
+    m_documentGeneration.fetch_add(1);
     Rwidget_focus(m_widget);
     Rwidget_invalidate(m_widget);
     return true;
@@ -361,11 +363,41 @@ std::string ZepRavenBridge::activeBufferText() {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (m_editor) {
         if (auto* buf = m_editor->GetActiveBuffer()) {
-            const auto& gap = buf->GetWorkingBuffer();
-            return std::string(gap.begin(), gap.end());
+            std::string text = buf->GetWorkingBuffer().string();
+            // Zep keeps a C-string terminator in the working buffer and strips it when
+            // saving (FileFlags::TerminatedWithZero). The logical document text excludes
+            // it, so mirror it out without the trailing NUL.
+            if (!text.empty() && text.back() == '\0' &&
+                buf->HasFileFlags(Zep::FileFlags::TerminatedWithZero)) {
+                text.pop_back();
+            }
+            return text;
         }
     }
     return {};
+}
+
+std::string ZepRavenBridge::activeBufferName() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_editor) {
+        if (auto* buf = m_editor->GetActiveBuffer()) {
+            return buf->GetName();
+        }
+    }
+    return {};
+}
+
+std::optional<size_t> ZepRavenBridge::activeCursorByteOffset() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_editor) {
+        if (auto* win = m_editor->GetActiveWindow()) {
+            const long index = win->GetBufferCursor().Index();
+            if (index >= 0) {
+                return static_cast<size_t>(index);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 void ZepRavenBridge::setActiveBufferText(const std::string& text) {
@@ -378,6 +410,7 @@ void ZepRavenBridge::setActiveBufferText(const std::string& text) {
             }
         }
     }
+    m_documentGeneration.fetch_add(1);
     if (m_widget != R_INVALID_ID) {
         Rwidget_invalidate(m_widget);
     }
@@ -408,6 +441,18 @@ void ZepRavenBridge::Notify(std::shared_ptr<Zep::ZepMessage> message) {
     } else if (message->messageId == Zep::Msg::SetClipBoard) {
         Rclipboard_set_text(message->str.c_str());
         message->handled = true;
+    } else if (message->messageId == Zep::Msg::Buffer) {
+        const auto* bufferMessage = static_cast<const Zep::BufferMessage*>(message.get());
+        switch (bufferMessage->type) {
+        case Zep::BufferMessageType::TextChanged:
+        case Zep::BufferMessageType::TextDeleted:
+        case Zep::BufferMessageType::TextAdded:
+        case Zep::BufferMessageType::Loaded:
+            m_documentGeneration.fetch_add(1);
+            break;
+        default:
+            break;
+        }
     } else if (message->messageId == Zep::Msg::RequestQuit) {
         logger()->info("Zep requested quit; closing Raven window");
         if (m_window != R_INVALID_ID) {

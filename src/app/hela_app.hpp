@@ -8,11 +8,16 @@
 
 #include <Raven.h>
 
+#include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <string>
 
 namespace hela {
 
+class ContinuityBridge;
 class ZepRavenBridge;
 
 namespace terminal {
@@ -24,6 +29,7 @@ class RavenScriptHost;
 }
 namespace ui {
 class CommandPalette;
+class ContinuityPanel;
 class GitStudioPanel;
 class ParticleOverlay;
 }
@@ -62,6 +68,9 @@ private:
     void openAbout();
     void setWorkspaceDirectory(const std::filesystem::path& dir);
     void updateStatusBar();
+    void syncContinuity();
+    void checkpointContinuity();
+    void restoreRecoveredNote();
 
     bool m_initialized = false;
     bool m_explorerVisible = true;
@@ -81,11 +90,16 @@ private:
     Rid m_statusLabel = R_INVALID_ID;
 
     std::unique_ptr<ZepRavenBridge> m_bridge;
+    std::unique_ptr<ContinuityBridge> m_continuity;
+    uint64_t m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
+    std::optional<size_t> m_lastContinuityCaret;
+    std::string m_lastContinuityStatusBar;
     std::unique_ptr<terminal::TerminalWidget> m_terminal;
     std::unique_ptr<script::LuaHost> m_lua;
     std::unique_ptr<script::RavenScriptHost> m_ravenScript;
     std::unique_ptr<ui::ParticleOverlay> m_particles;
     std::unique_ptr<ui::CommandPalette> m_palette;
+    std::unique_ptr<ui::ContinuityPanel> m_continuityPanel;
     std::unique_ptr<ui::GitStudioPanel> m_gitStudio;
 };
 

@@ -1,5 +1,16 @@
 ﻿Copyright (c) 2026 Abhishek Mitra (indoctrinatedrecluse) <abmitra1999@gmail.com>
 
+Third-Party Credits
+-------------------
+
+Hela builds on and integrates the following open-source projects. Their
+licenses apply to their respective components; see third_party/ for
+vendored sources and license texts.
+
+  - Zep (editor core)           https://github.com/Rezonality/zep        MIT License
+  - Raven (GUI & renderer)      https://github.com/oscar-soirey/Raven    Apache License 2.0
+  - Continuity (notes journal)  https://github.com/jatoran/continuity    MIT License
+
 Mozilla Public License Version 2.0
 ==================================
 

@@ -27,3 +27,10 @@ cmake-build-*/
 
 # Package managers
 vcpkg_installed/
+
+# Hela runtime state (Continuity notes journal, workspace caches)
+.hela/
+
+# Continuity SDK binaries dropped locally (fetched by CMake or unpacked by hand)
+third_party/continuity/sdk/
+third_party/continuity/bin/

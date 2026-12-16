@@ -3,6 +3,7 @@
 
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -38,6 +39,18 @@ HelaConfig HelaConfig::fromTomlString(const std::string& tomlText) {
             }
             if (auto th = (*ed)["theme"].value<std::string>()) {
                 cfg.theme = *th;
+            }
+        }
+
+        if (auto co = tbl["continuity"].as_table()) {
+            if (auto en = (*co)["enabled"].value<bool>()) {
+                cfg.continuityEnabled = *en;
+            }
+            if (auto ms = (*co)["checkpoint_interval_ms"].value<int64_t>()) {
+                cfg.continuityCheckpointMs = static_cast<int>(std::max<int64_t>(100, *ms));
+            }
+            if (auto dir = (*co)["directory"].value<std::string>()) {
+                cfg.continuityDirectory = *dir;
             }
         }
     } catch (const toml::parse_error& err) {

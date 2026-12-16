@@ -5,9 +5,11 @@
 #include <Raven.h>
 #include <zep/editor.h>
 
+#include <atomic>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace hela {
@@ -49,6 +51,16 @@ public:
     void setActiveBufferText(const std::string& text);
     bool isVimMode() const { return m_vimMode; }
 
+    /// Name of the active Zep buffer (labels Continuity notes).
+    std::string activeBufferName();
+
+    /// Monotonic counter bumped whenever the active buffer's text changes or the
+    /// active buffer switches; lets the Continuity bridge skip unchanged frames.
+    uint64_t documentGeneration() const { return m_documentGeneration.load(); }
+
+    /// Byte offset of the active window's cursor within activeBufferText().
+    std::optional<size_t> activeCursorByteOffset();
+
     /// Polls Zep for cursor blink / pending refresh and invalidates the Raven widget when needed.
     void tick();
 
@@ -69,6 +81,7 @@ private:
     bool m_focused = true;
     bool m_vimMode = true;
     std::mutex m_mutex;
+    std::atomic<uint64_t> m_documentGeneration{0};
     // Owned by ZepEditor (ZepEditor::~ZepEditor() deletes m_pDisplay).
     ZepDisplayRaven* m_display = nullptr;
     std::unique_ptr<Zep::ZepEditor> m_editor;

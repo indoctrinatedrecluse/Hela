@@ -65,7 +65,8 @@ void showAboutDialog(Rid window) {
     Rwidget_add_child(vbox, Rlabel_create("HELA  —  Ruler of Helheim  (v0.1.0)"));
     Rwidget_add_child(vbox, Rlabel_create(
         "A Norse-mythos-themed, feature-heavy native text editor.\n"
-        "Forged by uniting Zep (C++20 Editor Core) and Raven (C11 / Vulkan GUI)."));
+        "Forged by uniting Zep (C++20 Editor Core), Raven (C11 / Vulkan GUI),\n"
+        "and Continuity (crash-safe notes engine, C ABI v1)."));
 
     Rwidget_add_child(vbox, Rlabel_create("Crafted by: Abhishek Mitra (indoctrinatedrecluse)"));
     Rwidget_add_child(vbox, Rlabel_create("Contact: abmitra1999@gmail.com"));

@@ -14,6 +14,11 @@ struct HelaConfig {
     bool vimMode = true;
     std::string theme = "helheim-dark";
 
+    // [continuity] crash-safe notes journal (Continuity engine bridge)
+    bool continuityEnabled = true;
+    int continuityCheckpointMs = 2000;
+    std::string continuityDirectory = ".hela/continuity";
+
     /// Parse configuration from a TOML string. Missing keys retain defaults.
     static HelaConfig fromTomlString(const std::string& tomlText);
 

@@ -1,4 +1,5 @@
 #include "app/hela_app.hpp"
+#include "bridge/continuity_bridge.hpp"
 #include "bridge/zep_raven_bridge.hpp"
 #include "core/logger.hpp"
 #include "script/lua_host.hpp"
@@ -7,6 +8,7 @@
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
 #include "ui/command_palette.hpp"
+#include "ui/continuity_panel.hpp"
 #include "ui/git_studio_panel.hpp"
 #include "ui/particle_overlay.hpp"
 
@@ -31,6 +33,7 @@ bool HelaApp::init() {
     }
 
     initLogger();
+    m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
     m_workspaceDir = std::filesystem::current_path();
     m_config = HelaConfig::loadFromFile(m_workspaceDir / "hela.toml");
     logger()->info("Starting Hela ({}x{}, fontSize={}, vimMode={}, theme={})",
@@ -116,6 +119,42 @@ bool HelaApp::init() {
     Rslot_set_fill(m_bridge->widget(), 1.0f);
     Rwidget_add_child(rightSplitter, m_bridge->widget());
 
+    // Continuity notes journal: mirrors the Zep buffer into the Continuity engine (C ABI)
+    // and persists a crash-safe snapshot + journal owned by Hela.
+    m_continuity = std::make_unique<ContinuityBridge>(m_config, m_workspaceDir);
+    m_continuity->init();
+    m_lastContinuityCaret.reset();
+    if (m_continuity->hasPendingRecovery()) {
+        const std::string recoveredNote = m_continuity->pendingRecoveryNote();
+        const std::string recoveredText = m_continuity->pendingRecoveryText();
+        // Zep always boots with the Helheim.md welcome buffer. If the crashed note is a
+        // workspace file, reopen that buffer first so the recovered text lands under its
+        // own name and Ctrl+S saves back to the right file.
+        bool reopenedBuffer = false;
+        const bool plainName = !recoveredNote.empty() &&
+                               recoveredNote.find_first_of("/\\") == std::string::npos &&
+                               recoveredNote.find("..") == std::string::npos &&
+                               recoveredNote != m_bridge->activeBufferName();
+        if (plainName) {
+            const std::filesystem::path candidate = m_workspaceDir / recoveredNote;
+            if (std::filesystem::is_regular_file(candidate)) {
+                reopenedBuffer = m_bridge->openFile(candidate);
+            }
+        }
+        if (m_continuity->acceptRecovery()) {
+            const std::string bufferTag =
+                reopenedBuffer ? " [" + m_bridge->activeBufferName() + "]" : std::string();
+            m_bridge->setActiveBufferText(recoveredText);
+            logger()->info("Continuity: restored recovered note '{}' into Zep{} ({} bytes)",
+                           recoveredNote, bufferTag, recoveredText.size());
+        }
+    }
+    m_continuityPanel = std::make_unique<ui::ContinuityPanel>(
+        *m_continuity,
+        [this]() { checkpointContinuity(); },
+        [this]() { restoreRecoveredNote(); });
+    Rtab_view_add_tab(m_explorerPane, "Continuity", m_continuityPanel->widget());
+
     m_terminalPane = Rwidget_create(R_WIDGET_VBOX);
     Rwidget_set_size(m_terminalPane, -1.0f, 220.0f);
     Rwidget_add_child(rightSplitter, m_terminalPane);
@@ -172,11 +211,14 @@ bool HelaApp::init() {
         {"hela.toggle_terminal", [this]() { toggleTerminal(); }},
         {"hela.toggle_particles", [this]() { toggleParticles(); }},
         {"hela.open_palette", [this]() { openCommandPalette(); }},
+        {"hela.continuity_checkpoint", [this]() { checkpointContinuity(); }},
+        {"hela.continuity_restore", [this]() { restoreRecoveredNote(); }},
     });
     reloadPlugins();
 
     Rwindow_set_content(m_window, rootOverlay);
     Rwidget_focus(m_bridge->widget());
+    syncContinuity();
     updateStatusBar();
 
     m_initialized = true;
@@ -257,6 +299,18 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
     Rid particlesItem = Rmenu_add_item(viewMenu, "Toggle Helheim Particles");
     Rmenu_item_set_clicked_callback(particlesItem, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->toggleParticles();
+    }, this);
+
+    Rmenu_add_separator(viewMenu);
+
+    Rid checkpointItem = Rmenu_add_item(viewMenu, "Continuity: Checkpoint Note Now");
+    Rmenu_item_set_clicked_callback(checkpointItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->checkpointContinuity();
+    }, this);
+
+    Rid restoreItem = Rmenu_add_item(viewMenu, "Continuity: Restore Recovered Note");
+    Rmenu_item_set_clicked_callback(restoreItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->restoreRecoveredNote();
     }, this);
 
     // Editor menu
@@ -372,6 +426,8 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
     entries.push_back({"Toggle Vim / Standard Mode", "Editor", "Switch keymap", [this]() { toggleEditorMode(); }});
     entries.push_back({"Reload Lua & Raven Scripts", "Plugins", "plugins/*.lua, ui.rvs", [this]() { reloadPlugins(); }});
+    entries.push_back({"Continuity: Checkpoint Note Now", "Notes", "Flush snapshot + journal", [this]() { checkpointContinuity(); }});
+    entries.push_back({"Continuity: Restore Recovered Note", "Notes", "Crash recovery", [this]() { restoreRecoveredNote(); }});
     entries.push_back({"About Hela", "Help", "Author, Links & MPL-2.0", [this]() { openAbout(); }});
 
     if (m_lua) {
@@ -414,6 +470,14 @@ void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
     if (m_gitStudio) {
         m_gitStudio->setWorkspace(m_workspaceDir);
     }
+    if (m_continuity) {
+        m_continuity->setWorkspace(m_workspaceDir);
+        m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
+        m_lastContinuityCaret.reset();
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
+    }
     updateStatusBar();
 }
 
@@ -448,8 +512,84 @@ void HelaApp::updateStatusBar() {
     }
 
     status += "  |  files:" + std::to_string(m_workspaceIndex.fileCount());
+    if (m_continuity) {
+        const std::string continuitySummary = m_continuity->statusBarSummary();
+        m_lastContinuityStatusBar = continuitySummary;
+        if (!continuitySummary.empty()) {
+            status += "  |  " + continuitySummary;
+        }
+    }
     status += "  |  " + m_workspaceDir.filename().string();
     Rlabel_set_text(m_statusLabel, status.c_str());
+}
+
+void HelaApp::syncContinuity() {
+    if (!m_continuity || !m_bridge) {
+        return;
+    }
+    const uint64_t generation = m_bridge->documentGeneration();
+    const std::optional<size_t> caret = m_bridge->activeCursorByteOffset();
+    if (generation != m_lastContinuityGeneration || caret != m_lastContinuityCaret) {
+        m_lastContinuityGeneration = generation;
+        m_lastContinuityCaret = caret;
+        m_continuity->sync(m_bridge->activeBufferName(), m_bridge->activeBufferText(), caret);
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
+    }
+    if (m_continuity->tick(ContinuityBridge::nowMs())) {
+        // Interval checkpoint: the journal shrank and a fresh snapshot landed on disk.
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
+    }
+    // Keep the Raven status bar in lockstep with the journal (revision, pending recovery,
+    // engine availability) instead of waiting for some other action to redraw it.
+    if (m_continuity->statusBarSummary() != m_lastContinuityStatusBar) {
+        updateStatusBar();
+    }
+}
+
+void HelaApp::checkpointContinuity() {
+    if (!m_continuity) {
+        return;
+    }
+    if (m_continuity->checkpoint(ContinuityBridge::nowMs())) {
+        const auto status = m_continuity->status();
+        logger()->info("Continuity: checkpoint written for '{}' rev {}", status.noteName,
+                       status.revision);
+    }
+    if (m_continuityPanel) {
+        m_continuityPanel->refresh();
+    }
+    updateStatusBar();
+}
+
+void HelaApp::restoreRecoveredNote() {
+    if (!m_continuity || !m_bridge) {
+        return;
+    }
+    if (!m_continuity->hasPendingRecovery()) {
+        logger()->info("Continuity: no recovered note pending");
+        if (m_continuityPanel) {
+            m_continuityPanel->refresh();
+        }
+        return;
+    }
+    const std::string note = m_continuity->pendingRecoveryNote();
+    const std::string text = m_continuity->pendingRecoveryText();
+    if (!m_continuity->acceptRecovery()) {
+        return;
+    }
+    m_bridge->setActiveBufferText(text);
+    m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
+    m_lastContinuityCaret.reset();
+    logger()->info("Continuity: recovered note '{}' ({} bytes) restored into the editor",
+                   note, text.size());
+    updateStatusBar();
+    if (m_continuityPanel) {
+        m_continuityPanel->refresh();
+    }
 }
 
 int HelaApp::run() {
@@ -461,6 +601,7 @@ int HelaApp::run() {
         if (m_bridge) {
             m_bridge->tick();
         }
+        syncContinuity();
         if (m_terminal && m_terminal->consumeDirty()) {
             Rwidget_invalidate(m_terminal->widget());
         }
@@ -482,7 +623,13 @@ void HelaApp::shutdown() {
         m_terminal->stop();
     }
     m_palette.reset();
+    m_continuityPanel.reset();
     m_gitStudio.reset();
+    if (m_continuity) {
+        m_continuity->shutdown();
+        m_continuity.reset();
+    }
+    m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
     m_ravenScript.reset();
     m_lua.reset();
     m_particles.reset();
