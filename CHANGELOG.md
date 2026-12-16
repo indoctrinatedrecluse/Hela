@@ -4,6 +4,9 @@ All notable changes to **Hela** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.1] - 2026-12-16
+- Fixed file handling to open documents as named tabs in a single editor view instead of splitting the editor, with visible per-tab close buttons and middle-click close support.
+
 ## [v0.1.0] - 2026-12-16
 - Initial repository setup, architecture documentation, planned stack specification, roadmap, and MPL-2.0 license.
 - Editor-first constrained pane layout (sidebar 20% / editor 80%, editor 76% / bottom pane 24%, ±30% baseline drag limits with pixel minimums), wrapping/clipping resize polish, hidden scrollbars, and a visible animated Helheim particle overlay.

@@ -274,6 +274,17 @@ bool HelaApp::init() {
     m_bridge->setShortcutHandler([this](uint32_t key, uint32_t modifiers) {
         return handleGlobalShortcut(key, modifiers);
     });
+    m_bridge->setActiveBufferChangedHandler([this]() {
+        if (!m_bridge) {
+            return;
+        }
+        m_bridge->refreshActiveSyntax();
+        openLanguageServerForActiveFile();
+        m_lastSyncedDocGen = m_bridge->documentGeneration();
+        m_lastObservedDocGen = m_lastSyncedDocGen;
+        updateStatusBar();
+        refreshProblems(true);
+    });
     m_workspaceIndex.setRoot(m_workspaceDir);
     m_treeSitter.setLanguage(tree_sitter_cpp());
 

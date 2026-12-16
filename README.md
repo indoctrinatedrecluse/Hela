@@ -9,7 +9,7 @@
 [![UI](https://img.shields.io/badge/GUI%20%26%20Renderer-Raven%20(C11%20%2F%20GPU)-8A2BE2?style=for-the-badge&logo=c)](https://github.com/oscar-soirey/Raven)
 [![Notes Journal](https://img.shields.io/badge/Notes%20Journal-Continuity%20(C%20ABI%20v1)-24292F?style=for-the-badge&logo=rust)](https://github.com/jatoran/continuity)
 [![Build](https://img.shields.io/badge/Build-CMake%20%2B%20Ninja-064F8C?style=for-the-badge&logo=cmake)](https://cmake.org/)
-[![Release](https://img.shields.io/badge/Release-v0.1.0-gold?style=for-the-badge)](https://github.com/indoctrinatedrecluse/Hela/releases/tag/v0.1.0)
+[![Release](https://img.shields.io/badge/Release-v0.1.1-gold?style=for-the-badge)](https://github.com/indoctrinatedrecluse/Hela/releases/tag/v0.1.1)
 [![License](https://img.shields.io/badge/License-MPL%202.0-orange?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -26,7 +26,7 @@
 
 Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary targets), while keeping its architecture **cross-platform ready** for Linux and macOS through Zep's portable C++ core and Raven's multi-platform backends.
 
-> **Hela v0.1.0** is the first tagged release; Windows x64 archives are built by the GitHub Actions release workflow on `v*.*.*` tags. For upcoming milestones, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
+> **Hela v0.1.1** is the current tagged release; Windows x64 archives are built by the GitHub Actions release workflow on `v*.*.*` tags. For upcoming milestones, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 

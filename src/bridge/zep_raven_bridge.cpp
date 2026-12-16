@@ -3,6 +3,7 @@
 #include "editor/search_engine.hpp"
 #include "syntax/hela_syntax.hpp"
 #include "syntax/syntax_profiles.hpp"
+#include "ui/theme.hpp"
 
 #include <zep/buffer.h>
 #include <zep/commands.h>
@@ -266,7 +267,7 @@ ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
     m_editor->GetConfig().cursorLineSolid = false;
     configureTheme();
 
-    m_editor->InitWithText(
+    Zep::ZepBuffer* welcome = m_editor->InitWithText(
         "Helheim.md",
         "# HELA — Ruler of Helheim\n\n"
         "Welcome to Hela, forged from Zep (C++20), Raven (C11 / Vulkan) and Continuity.\n\n"
@@ -277,6 +278,10 @@ ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
         "- `Ctrl+`` toggles the Helheim ConPTY Terminal\n"
         "- `Help -> Pantheon...` opens the Nine Realms repository\n"
         "- Vim mode is active by default (`i` insert, `Esc` Normal, `:q` exit)\n");
+    if (welcome) {
+        m_openBuffers.push_back(welcome);
+        m_activeTab = 0;
+    }
 
     m_widget = Rwidget_create(R_WIDGET_CUSTOM);
     Rwidget_set_focusable(m_widget, R_TRUE);
@@ -295,37 +300,284 @@ bool ZepRavenBridge::openFile(const std::filesystem::path& path) {
     if (path.empty() || std::filesystem::is_directory(path)) {
         return false;
     }
+    bool opened = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_editor) {
             return false;
         }
-        if (auto* old = m_editor->GetActiveBuffer()) {
-            for (auto& marker : m_searchMarkers) {
-                if (marker) {
-                    old->ClearRangeMarker(marker);
-                }
-            }
-            for (auto& marker : m_cursorMarkers) {
-                if (marker) {
-                    old->ClearRangeMarker(marker);
-                }
-            }
-        }
-        m_searchMarkers.clear();
-        m_cursorMarkers.clear();
-        m_extraCursors.clear();
         Zep::ZepBuffer* buf = m_editor->GetFileBuffer(path);
         if (!buf) {
             return false;
         }
-        m_editor->SetBufferSyntax(*buf);
-        m_editor->EnsureWindow(*buf);
+        int index = -1;
+        for (int i = 0; i < static_cast<int>(m_openBuffers.size()); ++i) {
+            if (m_openBuffers[static_cast<size_t>(i)] == buf) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            m_openBuffers.push_back(buf);
+            index = static_cast<int>(m_openBuffers.size()) - 1;
+        }
+        opened = activateTabLocked(index);
+    }
+    if (opened) {
+        m_documentGeneration.fetch_add(1);
+        Rwidget_focus(m_widget);
+        Rwidget_invalidate(m_widget);
+    }
+    return opened;
+}
+
+void ZepRavenBridge::clearBufferMarkersLocked(Zep::ZepBuffer* buffer) {
+    if (buffer) {
+        for (auto& marker : m_searchMarkers) {
+            if (marker) {
+                buffer->ClearRangeMarker(marker);
+            }
+        }
+        for (auto& marker : m_cursorMarkers) {
+            if (marker) {
+                buffer->ClearRangeMarker(marker);
+            }
+        }
+    }
+    m_searchMarkers.clear();
+    m_cursorMarkers.clear();
+    m_extraCursors.clear();
+}
+
+bool ZepRavenBridge::activateTabLocked(int index) {
+    if (!m_editor || index < 0 || index >= static_cast<int>(m_openBuffers.size())) {
+        return false;
+    }
+    Zep::ZepBuffer* target = m_openBuffers[static_cast<size_t>(index)];
+    if (!target) {
+        return false;
+    }
+    Zep::ZepBuffer* old = (m_activeTab >= 0 && m_activeTab < static_cast<int>(m_openBuffers.size()))
+                              ? m_openBuffers[static_cast<size_t>(m_activeTab)]
+                              : nullptr;
+    if (old != target) {
+        clearBufferMarkersLocked(old);
+    }
+    Zep::ZepWindow* win = m_editor->GetActiveWindow();
+    if (!win) {
+        win = m_editor->EnsureWindow(*target);
+    } else if (&win->GetBuffer() != target) {
+        win->SetBuffer(target);
+        m_editor->SetCurrentWindow(win);
+    }
+    m_activeTab = index;
+    m_editor->SetBufferSyntax(*target);
+    m_editor->RequestRefresh();
+    return true;
+}
+
+bool ZepRavenBridge::closeTabLocked(int index) {
+    if (!m_editor || index < 0 || index >= static_cast<int>(m_openBuffers.size())) {
+        return false;
+    }
+    const int count = static_cast<int>(m_openBuffers.size());
+    Zep::ZepBuffer* closing = m_openBuffers[static_cast<size_t>(index)];
+    const bool wasActive = index == m_activeTab;
+    Zep::ZepBuffer* next = nullptr;
+
+    if (wasActive) {
+        clearBufferMarkersLocked(closing);
+        if (count > 1) {
+            const int nextIndex = (index + 1 < count) ? index + 1 : index - 1;
+            next = m_openBuffers[static_cast<size_t>(nextIndex)];
+        } else {
+            next = m_editor->GetEmptyBuffer("Untitled");
+            if (!next) {
+                return false;
+            }
+        }
+    }
+
+    m_openBuffers.erase(m_openBuffers.begin() + index);
+    if (!wasActive && index < m_activeTab) {
+        --m_activeTab;
+    }
+    if (wasActive) {
+        if (m_openBuffers.empty()) {
+            m_openBuffers.push_back(next);
+            m_activeTab = 0;
+        } else {
+            m_activeTab = index < static_cast<int>(m_openBuffers.size())
+                              ? index
+                              : static_cast<int>(m_openBuffers.size()) - 1;
+        }
+        Zep::ZepWindow* win = m_editor->GetActiveWindow();
+        if (!win) {
+            win = m_editor->EnsureWindow(*next);
+        } else if (&win->GetBuffer() != next) {
+            win->SetBuffer(next);
+            m_editor->SetCurrentWindow(win);
+        }
+        m_editor->SetBufferSyntax(*next);
         m_editor->RequestRefresh();
     }
-    m_documentGeneration.fetch_add(1);
-    Rwidget_focus(m_widget);
-    Rwidget_invalidate(m_widget);
+    if (closing != next) {
+        m_editor->RemoveBuffer(closing);
+    }
+    return true;
+}
+
+void ZepRavenBridge::notifyActiveBufferChanged() {
+    if (m_activeBufferChangedHandler) {
+        m_activeBufferChangedHandler();
+    }
+}
+
+std::vector<ZepRavenBridge::TabHit> ZepRavenBridge::tabHitsLocked(float width) const {
+    std::vector<TabHit> hits;
+    const int count = static_cast<int>(m_openBuffers.size());
+    if (count <= 0 || width <= 0.0f) {
+        return hits;
+    }
+
+    const Rid font = Rfont_get_monospace();
+    constexpr float kFontSize = 13.0f;
+    constexpr float kPadding = 12.0f;
+    constexpr float kCloseBox = 20.0f;
+    constexpr float kGap = 4.0f;
+    float naturalTotal = 0.0f;
+    std::vector<float> widths(static_cast<size_t>(count), 0.0f);
+    for (int i = 0; i < count; ++i) {
+        auto* buf = m_openBuffers[static_cast<size_t>(i)];
+        std::string title = buf ? buf->GetName() : std::string("Untitled");
+        if (buf && buf->HasFileFlags(Zep::FileFlags::Dirty)) {
+            title += " *";
+        }
+        float textWidth = 0.0f;
+        float textHeight = 0.0f;
+        Rfont_measure_text(font, kFontSize, title.c_str(), &textWidth, &textHeight);
+        widths[static_cast<size_t>(i)] =
+            std::clamp(textWidth + kPadding * 2.0f + kCloseBox, 96.0f, 220.0f);
+        naturalTotal += widths[static_cast<size_t>(i)] + kGap;
+    }
+
+    const float available = std::max(width, 1.0f);
+    const float scale = (naturalTotal > available && naturalTotal > 0.0f)
+                            ? std::max(0.45f, (available - kGap) / (naturalTotal - kGap))
+                            : 1.0f;
+    float x = 0.0f;
+    for (int i = 0; i < count && x < width; ++i) {
+        TabHit hit;
+        hit.index = i;
+        hit.x = x;
+        hit.width = std::max(52.0f, widths[static_cast<size_t>(i)] * scale);
+        if (x + hit.width > width) {
+            hit.width = std::max(0.0f, width - x);
+        }
+        hit.closeX = hit.x + hit.width - kCloseBox - 4.0f;
+        hits.push_back(hit);
+        x += hit.width + kGap;
+    }
+    return hits;
+}
+
+void ZepRavenBridge::drawTabBar(RPainter* painter, float width) {
+    if (!painter || width <= 0.0f) {
+        return;
+    }
+    using namespace ui;
+    const auto hits = tabHitsLocked(width);
+
+    Rdraw_rect(painter, 0.0f, 0.0f, width, kTabBarHeight, 0.0f,
+               palette::kObsidian.r, palette::kObsidian.g, palette::kObsidian.b, 1.0f);
+    Rdraw_line(painter, 0.0f, kTabBarHeight - 1.0f, width, kTabBarHeight - 1.0f, 1.0f,
+               palette::kBorder.r, palette::kBorder.g, palette::kBorder.b, 0.9f);
+
+    const Rid font = Rfont_get_monospace();
+    constexpr float kFontSize = 13.0f;
+    constexpr float kCloseBox = 20.0f;
+    float textWidth = 0.0f;
+    float textHeight = kFontSize;
+    Rfont_measure_text(font, kFontSize, "Ag", &textWidth, &textHeight);
+    const float textY = (kTabBarHeight - textHeight) * 0.5f;
+
+    for (const auto& hit : hits) {
+        if (hit.index < 0 || hit.index >= static_cast<int>(m_openBuffers.size())) {
+            continue;
+        }
+        auto* buf = m_openBuffers[static_cast<size_t>(hit.index)];
+        std::string title = buf ? buf->GetName() : std::string("Untitled");
+        if (buf && buf->HasFileFlags(Zep::FileFlags::Dirty)) {
+            title += " *";
+        }
+        const bool active = hit.index == m_activeTab;
+        const Rgb& bg = active ? palette::kPanelRaised : palette::kPanel;
+        Rdraw_rect(painter, hit.x, 0.0f, hit.width, kTabBarHeight - 1.0f, 0.0f,
+                   bg.r, bg.g, bg.b, 1.0f);
+        if (active) {
+            Rdraw_rect(painter, hit.x, 0.0f, hit.width, 2.0f, 0.0f,
+                       palette::kGold.r, palette::kGold.g, palette::kGold.b, 1.0f);
+        }
+        const Rgb& fg = active ? palette::kText : palette::kTextMuted;
+        const float clipX = hit.x + 8.0f;
+        const float clipW = std::max(0.0f, hit.width - 8.0f - kCloseBox - 6.0f);
+        Rdraw_push_clip_rect(painter, clipX, 0.0f, clipW, kTabBarHeight);
+        Rdraw_text(painter, font, kFontSize, clipX, textY, title.c_str(),
+                   fg.r, fg.g, fg.b, 1.0f);
+        Rdraw_pop_clip_rect(painter);
+
+        Rdraw_push_clip_rect(painter, hit.x, 0.0f, hit.width, kTabBarHeight);
+        const float cx = hit.closeX + kCloseBox * 0.5f;
+        const float cy = kTabBarHeight * 0.5f;
+        const float r = 4.5f;
+        const Rgb& closeColor = active ? palette::kText : palette::kTextDim;
+        Rdraw_line(painter, cx - r, cy - r, cx + r, cy + r, 1.4f,
+                   closeColor.r, closeColor.g, closeColor.b, 1.0f);
+        Rdraw_line(painter, cx + r, cy - r, cx - r, cy + r, 1.4f,
+                   closeColor.r, closeColor.g, closeColor.b, 1.0f);
+        Rdraw_pop_clip_rect(painter);
+    }
+}
+
+bool ZepRavenBridge::handleTabBarMouseLocked(const REvent* event, bool& switched) {
+    switched = false;
+    if (!event || !m_editor || event->local_y < 0.0f || event->local_y >= kTabBarHeight) {
+        return false;
+    }
+    if (event->type != R_EVENT_MOUSE_DOWN && event->type != R_EVENT_MOUSE_UP &&
+        event->type != R_EVENT_MOUSE_MOVE && event->type != R_EVENT_MOUSE_WHEEL) {
+        return false;
+    }
+    if (event->type != R_EVENT_MOUSE_DOWN) {
+        return true;
+    }
+    float wx = 0.0f;
+    float wy = 0.0f;
+    float ww = 0.0f;
+    float wh = 0.0f;
+    Rwidget_get_rect(m_widget, &wx, &wy, &ww, &wh);
+    const auto hits = tabHitsLocked(ww);
+    for (const auto& hit : hits) {
+        if (event->local_x < hit.x || event->local_x >= hit.x + hit.width) {
+            continue;
+        }
+        const bool onClose = event->local_x >= hit.closeX;
+        if ((event->button == R_MOUSE_LEFT && onClose) || event->button == R_MOUSE_MIDDLE) {
+            if (closeTabLocked(hit.index)) {
+                switched = true;
+                m_documentGeneration.fetch_add(1);
+            }
+            return true;
+        }
+        if (event->button == R_MOUSE_LEFT) {
+            if (hit.index != m_activeTab && activateTabLocked(hit.index)) {
+                switched = true;
+                m_documentGeneration.fetch_add(1);
+            }
+            return true;
+        }
+        return true;
+    }
     return true;
 }
 
@@ -1449,6 +1701,10 @@ void ZepRavenBridge::setShortcutHandler(std::function<bool(uint32_t key, uint32_
     m_shortcutHandler = std::move(handler);
 }
 
+void ZepRavenBridge::setActiveBufferChangedHandler(std::function<void()> handler) {
+    m_activeBufferChangedHandler = std::move(handler);
+}
+
 void ZepRavenBridge::tick() {
     bool needsRedraw = false;
     {
@@ -1523,9 +1779,13 @@ void ZepRavenBridge::handlePaint(RPainter* painter, float width, float height) {
     }
 
     m_display->beginFrame(painter);
-    m_editor->SetDisplayRegion(Zep::NVec2f(0.0f, 0.0f), Zep::NVec2f(width, height));
-    m_editor->Display();
+    if (height > kTabBarHeight) {
+        m_editor->SetDisplayRegion(Zep::NVec2f(0.0f, kTabBarHeight),
+                                   Zep::NVec2f(width, height));
+        m_editor->Display();
+    }
     m_display->endFrame();
+    drawTabBar(painter, width);
 }
 
 int ZepRavenBridge::handleEvent(const REvent* event) {
@@ -1558,13 +1818,34 @@ int ZepRavenBridge::handleEvent(const REvent* event) {
     }
 
     int handled = R_FALSE;
+    bool activeBufferChanged = false;
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::unique_lock<std::mutex> lock(m_mutex);
         if (!m_editor) {
             return R_FALSE;
         }
 
-        const Zep::NVec2f pos(event->local_x, event->local_y);
+        const bool inTabBar = event->local_y >= 0.0f && event->local_y < kTabBarHeight;
+        if (inTabBar && (event->type == R_EVENT_MOUSE_DOWN || event->type == R_EVENT_MOUSE_UP ||
+                         event->type == R_EVENT_MOUSE_MOVE ||
+                         event->type == R_EVENT_MOUSE_WHEEL)) {
+            bool switched = false;
+            handled = handleTabBarMouseLocked(event, switched) ? R_TRUE : R_FALSE;
+            activeBufferChanged = switched;
+            if (event->type == R_EVENT_MOUSE_DOWN) {
+                Rwidget_focus(m_widget);
+            }
+            if (handled == R_TRUE && m_widget != R_INVALID_ID) {
+                Rwidget_invalidate(m_widget);
+            }
+            lock.unlock();
+            if (activeBufferChanged) {
+                notifyActiveBufferChanged();
+            }
+            return handled;
+        }
+
+        const Zep::NVec2f pos(event->local_x, std::max(0.0f, event->local_y - kTabBarHeight));
 
         switch (event->type) {
         case R_EVENT_FOCUS_GAINED:

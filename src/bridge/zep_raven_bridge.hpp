@@ -17,6 +17,7 @@
 
 namespace Zep {
 struct RangeMarker;
+class ZepBuffer;
 }
 
 namespace hela {
@@ -102,6 +103,8 @@ public:
     /// Registers a global shortcut dispatcher invoked for key-down events before Zep
     /// sees them. Return true when the shortcut was consumed.
     void setShortcutHandler(std::function<bool(uint32_t key, uint32_t modifiers)> handler);
+    /// Invoked after a tab click switches or closes the active file.
+    void setActiveBufferChangedHandler(std::function<void()> handler);
 
     void tick();
 
@@ -132,6 +135,23 @@ private:
     std::vector<size_t> allCursorOffsetsLocked(size_t mainOffset);
     void setCursorsLocked(size_t mainOffset, std::vector<size_t> extra);
 
+    struct TabHit {
+        int index = -1;
+        float x = 0.0f;
+        float width = 0.0f;
+        float closeX = 0.0f;
+    };
+
+    void clearBufferMarkersLocked(Zep::ZepBuffer* buffer);
+    bool activateTabLocked(int index);
+    bool closeTabLocked(int index);
+    void notifyActiveBufferChanged();
+    std::vector<TabHit> tabHitsLocked(float width) const;
+    void drawTabBar(RPainter* painter, float width);
+    bool handleTabBarMouseLocked(const REvent* event, bool& switched);
+
+    static constexpr float kTabBarHeight = 34.0f;
+
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
     bool m_focused = true;
@@ -140,6 +160,9 @@ private:
     float m_fontSize = 16.0f;
     float m_defaultFontSize = 16.0f;
     std::function<bool(uint32_t key, uint32_t modifiers)> m_shortcutHandler;
+    std::function<void()> m_activeBufferChangedHandler;
+    std::vector<Zep::ZepBuffer*> m_openBuffers;
+    int m_activeTab = -1;
     std::mutex m_mutex;
     std::atomic<uint64_t> m_documentGeneration{0};
     std::vector<size_t> m_extraCursors;

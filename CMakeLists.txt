@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Hela
-    VERSION 0.1.0
+    VERSION 0.1.1
     DESCRIPTION "Hela - Norse-mythos-themed feature-heavy native text editor"
     LANGUAGES C CXX
 )
