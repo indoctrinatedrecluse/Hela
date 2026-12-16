@@ -239,6 +239,8 @@ ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
     m_editor->RegisterCallback(this);
     m_editor->SetGlobalMode(m_vimMode ? Zep::ZepMode_Vim::StaticName()
                                       : Zep::ZepMode_Standard::StaticName());
+    // Hela's design keeps scrolling wheel/key driven without visible scrollbars.
+    m_editor->GetConfig().showScrollBar = 0;
 
     m_editor->InitWithText(
         "Helheim.md",

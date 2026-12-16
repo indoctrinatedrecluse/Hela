@@ -6,6 +6,9 @@
 
 #include <cstdio>
 #include <cstring>
+#ifndef _WIN32
+#include <sys/wait.h>
+#endif
 
 namespace hela::git {
 
@@ -26,14 +29,18 @@ git_repository* openRepoForPath(const std::filesystem::path& path) {
     return repo;
 }
 
-std::string runProcessCapture(const std::string& cmd) {
+std::string runProcessCapture(const std::string& cmd, int* outExitCode = nullptr) {
     std::string output;
+    int exitCode = -1;
 #ifdef _WIN32
     FILE* pipe = _popen(cmd.c_str(), "r");
 #else
     FILE* pipe = popen(cmd.c_str(), "r");
 #endif
     if (!pipe) {
+        if (outExitCode) {
+            *outExitCode = exitCode;
+        }
         return output;
     }
     char buf[1024];
@@ -41,10 +48,14 @@ std::string runProcessCapture(const std::string& cmd) {
         output += buf;
     }
 #ifdef _WIN32
-    _pclose(pipe);
+    exitCode = _pclose(pipe);
 #else
-    pclose(pipe);
+    const int status = pclose(pipe);
+    exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 #endif
+    if (outExitCode) {
+        *outExitCode = exitCode;
+    }
     return output;
 }
 
@@ -322,11 +333,15 @@ std::vector<GitCommitInfo> GitService::recentCommits(const std::filesystem::path
 
 bool GitService::runGitCommand(const std::filesystem::path& repoPath, const std::string& args, std::string* outOutput) const {
     const std::string cmd = "git -C \"" + repoPath.string() + "\" " + args + " 2>&1";
-    const std::string out = runProcessCapture(cmd);
+    int exitCode = -1;
+    const std::string out = runProcessCapture(cmd, &exitCode);
     if (outOutput) {
         *outOutput = out;
     }
-    return true;
+    if (exitCode != 0) {
+        logger()->debug("git {} failed (exit {}): {}", args, exitCode, out);
+    }
+    return exitCode == 0;
 }
 
 std::vector<WorkflowRunInfo> GitService::fetchWorkflowRuns(const std::filesystem::path& repoPath, size_t limit) const {

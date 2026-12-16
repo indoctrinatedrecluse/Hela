@@ -289,6 +289,10 @@ add_library(hela_core STATIC
     src/continuity/text_diff.cpp
     src/core/config.cpp
     src/core/logger.cpp
+    src/core/notifications.cpp
+    src/extensions/compiler_detector.cpp
+    src/extensions/conflict_resolver.cpp
+    src/extensions/extension_manager.cpp
     src/git/git_service.cpp
     src/lsp/json_rpc.cpp
     src/lsp/lsp_client.cpp
@@ -303,8 +307,12 @@ add_library(hela_core STATIC
     src/ui/about_dialog.cpp
     src/ui/command_palette.cpp
     src/ui/continuity_panel.cpp
+    src/ui/extensions_panel.cpp
     src/ui/git_studio_panel.cpp
+    src/ui/notifications_panel.cpp
+    src/ui/pane_splitter.cpp
     src/ui/particle_overlay.cpp
+    src/ui/problems_panel.cpp
 )
 
 target_include_directories(hela_core

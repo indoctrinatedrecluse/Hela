@@ -1,4 +1,6 @@
 #include "ui/git_studio_panel.hpp"
+#include "core/notifications.hpp"
+#include "ui/ui_utils.hpp"
 
 #include <algorithm>
 #include <utility>
@@ -12,6 +14,18 @@ void invokeCallback(Rid /*btn*/, void* userData) {
         (*fn)();
     }
 }
+
+std::string clippedOutput(const std::string& text, size_t limit = 240) {
+    std::string out = text;
+    while (!out.empty() && (out.back() == '\n' || out.back() == '\r' || out.back() == ' ')) {
+        out.pop_back();
+    }
+    if (out.size() > limit) {
+        out.resize(limit);
+        out += "...";
+    }
+    return out;
+}
 } // namespace
 
 GitStudioPanel::GitStudioPanel(git::GitService& git,
@@ -22,15 +36,15 @@ GitStudioPanel::GitStudioPanel(git::GitService& git,
     , m_onRepoChanged(std::move(onRepoChanged)) {
     m_root = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(m_root, 6.0f);
+    Rwidget_set_clipping(m_root, R_TRUE);
 
-    // Branch & remote toolbar
-    Rid topBar = Rwidget_create(R_WIDGET_HBOX);
+    // Branch & remote toolbar (wrapping rows keep buttons visible at narrow widths)
+    m_branchLabel = makeWrappedLabel("git: (no repo)");
+    Rwidget_add_child(m_root, m_branchLabel);
+
+    Rid topBar = Rwidget_create(R_WIDGET_WRAP_BOX);
     Rpanel_set_spacing(topBar, 4.0f);
     Rwidget_add_child(m_root, topBar);
-
-    m_branchLabel = Rlabel_create("git: (no repo)");
-    Rslot_set_fill(m_branchLabel, 1.0f);
-    Rwidget_add_child(topBar, m_branchLabel);
 
     Rid refreshBtn = Rbutton_create("Refresh");
     Rbutton_set_clicked_callback(refreshBtn, [](Rid, void* ud) {
@@ -38,37 +52,25 @@ GitStudioPanel::GitStudioPanel(git::GitService& git,
     }, this);
     Rwidget_add_child(topBar, refreshBtn);
 
-    Rid remoteRow = Rwidget_create(R_WIDGET_HBOX);
+    Rid remoteRow = Rwidget_create(R_WIDGET_WRAP_BOX);
     Rpanel_set_spacing(remoteRow, 4.0f);
     Rwidget_add_child(m_root, remoteRow);
 
     Rid fetchBtn = Rbutton_create("Fetch");
     Rbutton_set_clicked_callback(fetchBtn, [](Rid, void* ud) {
-        auto* self = static_cast<GitStudioPanel*>(ud);
-        std::string out;
-        self->m_git.runGitCommand(self->m_workspaceDir, "fetch --all --prune", &out);
-        Rlabel_set_text(self->m_feedbackLabel, "Fetched remotes");
-        self->refresh();
+        static_cast<GitStudioPanel*>(ud)->runRemoteCommand("Fetch", "fetch --all --prune", "Fetched remotes");
     }, this);
     Rwidget_add_child(remoteRow, fetchBtn);
 
     Rid pullBtn = Rbutton_create("Pull");
     Rbutton_set_clicked_callback(pullBtn, [](Rid, void* ud) {
-        auto* self = static_cast<GitStudioPanel*>(ud);
-        std::string out;
-        self->m_git.runGitCommand(self->m_workspaceDir, "pull", &out);
-        Rlabel_set_text(self->m_feedbackLabel, "Pulled latest");
-        self->refresh();
+        static_cast<GitStudioPanel*>(ud)->runRemoteCommand("Pull", "pull", "Pulled latest");
     }, this);
     Rwidget_add_child(remoteRow, pullBtn);
 
     Rid pushBtn = Rbutton_create("Push");
     Rbutton_set_clicked_callback(pushBtn, [](Rid, void* ud) {
-        auto* self = static_cast<GitStudioPanel*>(ud);
-        std::string out;
-        self->m_git.runGitCommand(self->m_workspaceDir, "push", &out);
-        Rlabel_set_text(self->m_feedbackLabel, "Pushed to remote");
-        self->refresh();
+        static_cast<GitStudioPanel*>(ud)->runRemoteCommand("Push", "push", "Pushed to remote");
     }, this);
     Rwidget_add_child(remoteRow, pushBtn);
 
@@ -77,21 +79,24 @@ GitStudioPanel::GitStudioPanel(git::GitService& git,
     Rtext_input_set_placeholder(m_commitInput, "Commit message...");
     Rwidget_add_child(m_root, m_commitInput);
 
-    Rid commitRow = Rwidget_create(R_WIDGET_HBOX);
+    Rid commitRow = Rwidget_create(R_WIDGET_WRAP_BOX);
     Rpanel_set_spacing(commitRow, 4.0f);
     Rwidget_add_child(m_root, commitRow);
 
     Rid stageAllBtn = Rbutton_create("Stage All");
     Rbutton_set_clicked_callback(stageAllBtn, [](Rid, void* ud) {
         auto* self = static_cast<GitStudioPanel*>(ud);
-        self->m_git.stageAll(self->m_workspaceDir);
+        if (!self->m_git.stageAll(self->m_workspaceDir)) {
+            self->reportGitError("Stage All", "could not stage the working tree");
+            return;
+        }
+        Rlabel_set_text(self->m_feedbackLabel, "Staged all changes");
         self->refresh();
         if (self->m_onRepoChanged) self->m_onRepoChanged();
     }, this);
     Rwidget_add_child(commitRow, stageAllBtn);
 
     Rid commitBtn = Rbutton_create("Commit");
-    Rslot_set_fill(commitBtn, 1.0f);
     Rbutton_set_clicked_callback(commitBtn, [](Rid, void* ud) {
         auto* self = static_cast<GitStudioPanel*>(ud);
         const char* msg = Rtext_input_get_text(self->m_commitInput);
@@ -102,38 +107,58 @@ GitStudioPanel::GitStudioPanel(git::GitService& git,
             self->refresh();
             if (self->m_onRepoChanged) self->m_onRepoChanged();
         } else {
-            Rlabel_set_text(self->m_feedbackLabel, err.empty() ? "Commit failed" : err.c_str());
+            self->reportGitError("Commit", err.empty() ? "commit failed" : err);
         }
     }, this);
     Rwidget_add_child(commitRow, commitBtn);
 
-    m_feedbackLabel = Rlabel_create("");
+    m_feedbackLabel = makeWrappedLabel("");
     Rwidget_add_child(m_root, m_feedbackLabel);
 
     // Scrollable Changes + Visual Commit Graph + GitHub Actions
     Rid mainScroll = Rwidget_create(R_WIDGET_SCROLL_BOX);
     Rslot_set_fill(mainScroll, 1.0f);
+    configureHiddenScroll(mainScroll);
     Rwidget_add_child(m_root, mainScroll);
 
     Rid contentBox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(contentBox, 8.0f);
+    Rwidget_set_clipping(contentBox, R_TRUE);
     Rwidget_add_child(mainScroll, contentBox);
 
-    Rwidget_add_child(contentBox, Rlabel_create("Changes & Staging"));
+    Rwidget_add_child(contentBox, makeWrappedLabel("Changes & Staging"));
     m_changesBox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(m_changesBox, 3.0f);
     Rwidget_add_child(contentBox, m_changesBox);
 
-    Rwidget_add_child(contentBox, Rlabel_create("Visual Commit Graph"));
+    Rwidget_add_child(contentBox, makeWrappedLabel("Visual Commit Graph"));
     m_graphWidget = Rwidget_create(R_WIDGET_CUSTOM);
     Rcustom_set_paint_callback(m_graphWidget, &GitStudioPanel::onGraphPaint, this);
     Rcustom_set_measure_callback(m_graphWidget, &GitStudioPanel::onGraphMeasure, this);
     Rwidget_add_child(contentBox, m_graphWidget);
 
-    Rwidget_add_child(contentBox, Rlabel_create("GitHub Actions (gh run list)"));
+    Rwidget_add_child(contentBox, makeWrappedLabel("GitHub Actions (gh run list)"));
     m_runsBox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(m_runsBox, 3.0f);
     Rwidget_add_child(contentBox, m_runsBox);
+}
+
+void GitStudioPanel::runRemoteCommand(const std::string& label, const std::string& args,
+                                      const std::string& successText) {
+    std::string out;
+    if (!m_git.runGitCommand(m_workspaceDir, args, &out)) {
+        reportGitError(label, out.empty() ? ("git " + args + " failed") : out);
+        return;
+    }
+    Rlabel_set_text(m_feedbackLabel, successText.c_str());
+    refresh();
+}
+
+void GitStudioPanel::reportGitError(const std::string& action, const std::string& detail) {
+    const std::string trimmed = clippedOutput(detail);
+    const std::string message = action + " failed: " + (trimmed.empty() ? "unknown error" : trimmed);
+    Rlabel_set_text(m_feedbackLabel, message.c_str());
+    notifications().post(NotificationSeverity::Error, "Git", action + " failed", trimmed);
 }
 
 void GitStudioPanel::setWorkspace(const std::filesystem::path& dir) {
@@ -166,7 +191,7 @@ void GitStudioPanel::refresh() {
 void GitStudioPanel::rebuildChangesList() {
     Rwidget_clear_children(m_changesBox);
     if (m_changes.empty()) {
-        Rwidget_add_child(m_changesBox, Rlabel_create("Working tree clean"));
+        Rwidget_add_child(m_changesBox, makeWrappedLabel("Working tree clean"));
         return;
     }
 
@@ -192,10 +217,10 @@ void GitStudioPanel::rebuildChangesList() {
 
         Rid toggleBtn = Rbutton_create(ch.staged ? "-" : "+");
         m_rowCallbacks.push_back([this, rel = ch.path, staged = ch.staged]() {
-            if (staged) {
-                m_git.unstageFile(m_workspaceDir, rel);
-            } else {
-                m_git.stageFile(m_workspaceDir, rel);
+            const bool ok = staged ? m_git.unstageFile(m_workspaceDir, rel)
+                                   : m_git.stageFile(m_workspaceDir, rel);
+            if (!ok) {
+                reportGitError(staged ? "Unstage" : "Stage", rel);
             }
             refresh();
             if (m_onRepoChanged) m_onRepoChanged();
@@ -208,7 +233,7 @@ void GitStudioPanel::rebuildChangesList() {
 void GitStudioPanel::rebuildWorkflowRuns() {
     Rwidget_clear_children(m_runsBox);
     if (m_runs.empty()) {
-        Rwidget_add_child(m_runsBox, Rlabel_create("No GitHub Actions runs (or gh CLI offline)"));
+        Rwidget_add_child(m_runsBox, makeWrappedLabel("No GitHub Actions runs (or gh CLI offline)"));
         return;
     }
 

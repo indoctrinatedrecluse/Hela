@@ -1,4 +1,5 @@
 #include "core/logger.hpp"
+#include "core/notifications.hpp"
 
 #include <spdlog/sinks/stdout_color_sinks.h>
 
@@ -20,6 +21,7 @@ void initLogger() {
 #else
         g_logger->set_level(spdlog::level::info);
 #endif
+        installNotificationLogSink();
     });
 }
 

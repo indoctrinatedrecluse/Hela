@@ -20,6 +20,9 @@ namespace hela {
 class ContinuityBridge;
 class ZepRavenBridge;
 
+namespace ext {
+class ExtensionManager;
+}
 namespace terminal {
 class TerminalWidget;
 }
@@ -30,12 +33,17 @@ class RavenScriptHost;
 namespace ui {
 class CommandPalette;
 class ContinuityPanel;
+class ExtensionsPanel;
 class GitStudioPanel;
+class NotificationsPanel;
+class PaneSplitter;
 class ParticleOverlay;
+class ProblemsPanel;
 }
 
-/// Top-level application shell owning the Raven window lifecycle, file explorer,
-/// resizable panes, ConPTY terminal, particle overlay, command palette, and Zep bridge.
+/// Top-level application shell owning the Raven window lifecycle, constrained pane
+/// layout, file explorer, ConPTY terminal, Problems/Notifications/Extensions panels,
+/// particle overlay, command palette, and Zep bridge.
 class HelaApp {
 public:
     HelaApp();
@@ -59,18 +67,35 @@ private:
     void openFolderDialog();
     void saveFile();
     void saveFileAsDialog();
+    void openPath(const std::filesystem::path& path);
     void toggleExplorer();
     void toggleTerminal();
     void toggleParticles();
     void toggleEditorMode();
     void reloadPlugins();
+    void reloadExtensions();
+    void rescanCompilers();
+    void clearNotifications();
+    void showProblemsPanel();
+    void showNotificationsPanel();
+    void showExtensionsPanel();
+    void showBottomTab(Rid content);
     void openCommandPalette();
     void openAbout();
     void setWorkspaceDirectory(const std::filesystem::path& dir);
     void updateStatusBar();
+    void updateNotificationStatus();
     void syncContinuity();
     void checkpointContinuity();
     void restoreRecoveredNote();
+    void refreshProblems(bool force = false);
+
+    static void onFrame(double deltaSeconds, void* userData);
+    static void onRavenError(RError code, RSeverity severity, const char* detail);
+    static void onLeftTabChanged(Rid tabView, int index, void* userData);
+    static void onBottomTabChanged(Rid tabView, int index, void* userData);
+
+    void frameTick(double deltaSeconds);
 
     bool m_initialized = false;
     bool m_explorerVisible = true;
@@ -82,13 +107,20 @@ private:
     search::WorkspaceIndex m_workspaceIndex;
     syntax::TreeSitterSession m_treeSitter;
     lsp::LspClient m_lsp;
+    std::string m_lspToolNote;
 
     Rid m_window = R_INVALID_ID;
     Rid m_explorerPane = R_INVALID_ID;
     Rid m_fileBrowser = R_INVALID_ID;
     Rid m_terminalPane = R_INVALID_ID;
     Rid m_statusLabel = R_INVALID_ID;
+    Rid m_notifyLabel = R_INVALID_ID;
+    Rid m_terminalTab = R_INVALID_ID;
 
+    std::unique_ptr<ui::PaneSplitter> m_mainSplitter;
+    std::unique_ptr<ui::PaneSplitter> m_rightSplitter;
+
+    std::unique_ptr<ext::ExtensionManager> m_extensions;
     std::unique_ptr<ZepRavenBridge> m_bridge;
     std::unique_ptr<ContinuityBridge> m_continuity;
     uint64_t m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
@@ -101,6 +133,14 @@ private:
     std::unique_ptr<ui::CommandPalette> m_palette;
     std::unique_ptr<ui::ContinuityPanel> m_continuityPanel;
     std::unique_ptr<ui::GitStudioPanel> m_gitStudio;
+    std::unique_ptr<ui::ExtensionsPanel> m_extensionsPanel;
+    std::unique_ptr<ui::NotificationsPanel> m_notificationsPanel;
+    std::unique_ptr<ui::ProblemsPanel> m_problemsPanel;
+
+    uint64_t m_lastNotificationGen = std::numeric_limits<uint64_t>::max();
+    uint64_t m_lastExtensionGen = std::numeric_limits<uint64_t>::max();
+    uint64_t m_frameCounter = 0;
+    std::string m_lastStatusActivePath;
 };
 
 } // namespace hela

@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/catch_approx.hpp>
 
 #include "bridge/continuity_bridge.hpp"
 #include "continuity/continuity_engine.hpp"
@@ -6,6 +7,10 @@
 #include "continuity/text_diff.hpp"
 #include "core/config.hpp"
 #include "core/logger.hpp"
+#include "core/notifications.hpp"
+#include "extensions/compiler_detector.hpp"
+#include "extensions/conflict_resolver.hpp"
+#include "extensions/extension_manager.hpp"
 #include "git/git_service.hpp"
 #include "lsp/json_rpc.hpp"
 #include "lsp/lsp_client.hpp"
@@ -15,18 +20,21 @@
 #include "search/project_search.hpp"
 #include "search/workspace_index.hpp"
 #include "syntax/tree_sitter_session.hpp"
+#include "ui/pane_splitter.hpp"
 
 #include <vterm.h>
 #include <zep/buffer.h>
 #include <zep/display.h>
 #include <zep/editor.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" const TSLanguage* tree_sitter_cpp();
@@ -695,6 +703,383 @@ TEST_CASE("ContinuityBridge archives an unclaimed recovered note and keeps it re
     }
     std::filesystem::remove_all(workspace);
 }
+
+TEST_CASE("HelaConfig parses extension manager settings", "[config][extensions]") {
+    const std::string toml = R"(
+        [extensions]
+        enabled = false
+        directory = "langs"
+        scan_compilers = false
+    )";
+    const auto cfg = hela::HelaConfig::fromTomlString(toml);
+    REQUIRE_FALSE(cfg.extensionsEnabled);
+    REQUIRE(cfg.extensionsDirectory == "langs");
+    REQUIRE_FALSE(cfg.compilerScanEnabled);
+
+    const auto defaults = hela::HelaConfig::fromTomlString("");
+    REQUIRE(defaults.extensionsEnabled);
+    REQUIRE(defaults.extensionsDirectory == "extensions");
+    REQUIRE(defaults.compilerScanEnabled);
+}
+
+TEST_CASE("NotificationManager records severities, dedupes bursts and feeds the log sink",
+          "[notifications]") {
+    using hela::NotificationSeverity;
+    auto& nm = hela::notifications();
+    nm.clear();
+    const uint64_t initialGeneration = nm.generation();
+    REQUIRE(nm.snapshot().empty());
+
+    nm.warning("Extensions", "Conflict on '{}'", ".cpp");
+    nm.missing("LSP", "{} not found", "clangd");
+    // Consecutive identical misses are folded into one entry with repeats++.
+    nm.missing("LSP", "{} not found", "clangd");
+    nm.post(NotificationSeverity::Error, "Git", "Commit failed", "nothing to commit");
+    nm.post(NotificationSeverity::Crash, "Hela", "Fatal error");
+    nm.info("Extensions", "8 extensions loaded");
+
+    const auto entries = nm.snapshot();
+    REQUIRE(entries.size() == 5);
+    REQUIRE(nm.generation() > initialGeneration);
+    REQUIRE(entries[1].severity == NotificationSeverity::Missing);
+    REQUIRE(entries[1].repeats == 2);
+
+    const auto counts = nm.counts();
+    REQUIRE(counts.info == 1);
+    REQUIRE(counts.warning == 1);
+    REQUIRE(counts.missing == 1);
+    REQUIRE(counts.error == 1);
+    REQUIRE(counts.crash == 1);
+    REQUIRE(counts.total == 5);
+    REQUIRE(counts.unseen == 5);
+
+    nm.markAllSeen();
+    REQUIRE(nm.counts().unseen == 0);
+
+    // The spdlog sink mirrors warn+ records into the journal.
+    nm.clear();
+    hela::logger()->warn("clangd not found in PATH");
+    auto viaSink = nm.snapshot();
+    REQUIRE(viaSink.size() == 1);
+    REQUIRE(viaSink.front().source == "Runtime");
+    REQUIRE(viaSink.front().severity == NotificationSeverity::Missing);
+
+    nm.clear();
+    hela::logger()->critical("fatal runtime failure");
+    viaSink = nm.snapshot();
+    REQUIRE(viaSink.size() == 1);
+    REQUIRE(viaSink.front().severity == NotificationSeverity::Crash);
+
+    // Plain info records stay out of the notification journal.
+    nm.clear();
+    hela::logger()->info("quiet info record");
+    REQUIRE(nm.snapshot().empty());
+
+    nm.clear();
+    REQUIRE(nm.counts().total == 0);
+}
+
+TEST_CASE("ConflictResolver resolves overlapping language rules deterministically",
+          "[extensions][conflicts]") {
+    using namespace hela::ext;
+
+    RuleClaim builtin;
+    builtin.ownerId = "hela.cpp";
+    builtin.languageId = "cpp";
+    builtin.pattern = ".cpp";
+    builtin.grammar = "cpp";
+    builtin.lspLanguageId = "cpp";
+    builtin.compilers = {"cl", "clang", "gcc"};
+    builtin.priority = 10;
+    builtin.specificity = 4;
+
+    RuleClaim external = builtin;
+    external.ownerId = "acme.cpp";
+    external.priority = 5;
+    external.grammar = "c";
+    external.compilers = {"gcc"};
+
+    // Same priority and specificity: the lexicographic owner id breaks the tie.
+    RuleClaim alpha = builtin;
+    alpha.ownerId = "alpha.lang";
+    alpha.priority = 5;
+    alpha.pattern = ".h";
+    alpha.specificity = 2;
+    RuleClaim beta = alpha;
+    beta.ownerId = "beta.lang";
+
+    const auto result = ConflictResolver::resolve({external, builtin, beta, alpha});
+
+    const auto findPattern = [&result](const std::string& pattern) -> const RuleClaim* {
+        for (const auto& entry : result.patterns) {
+            if (entry.pattern == pattern) {
+                return &entry.claim;
+            }
+        }
+        return nullptr;
+    };
+    REQUIRE(findPattern(".cpp") != nullptr);
+    REQUIRE(findPattern(".cpp")->ownerId == "hela.cpp");
+    REQUIRE(findPattern(".h") != nullptr);
+    REQUIRE(findPattern(".h")->ownerId == "alpha.lang");
+
+    bool hasCppPatternConflict = false;
+    bool hasLanguageConflict = false;
+    for (const auto& record : result.conflicts) {
+        if (record.scope == "pattern" && record.subject == ".cpp" &&
+            record.winner == "hela.cpp" && record.loser == "acme.cpp") {
+            hasCppPatternConflict = true;
+        }
+        if (record.scope == "language" && record.subject == "cpp" &&
+            record.winner == "hela.cpp" && record.loser == "acme.cpp") {
+            hasLanguageConflict = true;
+        }
+    }
+    REQUIRE(hasCppPatternConflict);
+    REQUIRE(hasLanguageConflict);
+}
+
+TEST_CASE("PaneSplitter clamps pane shares within 30 percent of baseline proportions",
+          "[pane]") {
+    using hela::ui::PaneSplitter;
+
+    // Sidebar baseline 20% (+/-30% => 14%..26%); editor baseline 80% => 56%..100%.
+    const std::vector<float> lo = {0.14f, 0.56f};
+    const std::vector<float> hi = {0.26f, 1.0f};
+
+    auto out = PaneSplitter::clampShares({0.75f, 0.25f}, lo, hi);
+    REQUIRE(out[0] == Catch::Approx(0.26f).margin(1e-4f));
+    REQUIRE(out[0] + out[1] == Catch::Approx(1.0f).margin(1e-4f));
+    REQUIRE(out[1] >= 0.56f);
+
+    out = PaneSplitter::clampShares({0.02f, 0.98f}, lo, hi);
+    REQUIRE(out[0] == Catch::Approx(0.14f).margin(1e-4f));
+    REQUIRE(out[1] == Catch::Approx(0.86f).margin(1e-4f));
+
+    out = PaneSplitter::clampShares({0.20f, 0.80f}, lo, hi);
+    REQUIRE(out[0] == Catch::Approx(0.20f).margin(1e-4f));
+    REQUIRE(out[1] == Catch::Approx(0.80f).margin(1e-4f));
+
+    // Three panes: a runaway share is clamped and the rest is redistributed.
+    const std::vector<float> lo3 = {0.10f, 0.10f, 0.10f};
+    const std::vector<float> hi3 = {0.50f, 0.50f, 0.80f};
+    out = PaneSplitter::clampShares({0.80f, 0.10f, 0.10f}, lo3, hi3);
+    REQUIRE(out[0] == Catch::Approx(0.50f).margin(1e-4f));
+    REQUIRE(out[0] + out[1] + out[2] == Catch::Approx(1.0f).margin(1e-4f));
+    REQUIRE(out[1] <= 0.50f + 1e-4f);
+    REQUIRE(out[2] <= 0.80f + 1e-4f);
+
+    // Envelopes that cannot all be satisfied are relaxed while keeping the unit sum.
+    out = PaneSplitter::clampShares({0.9f, 0.1f}, {0.0f, 0.0f}, {0.2f, 0.2f});
+    REQUIRE(out[0] + out[1] == Catch::Approx(1.0f).margin(1e-4f));
+
+    out = PaneSplitter::clampShares({0.5f, 0.5f}, {0.9f, 0.9f}, {1.0f, 1.0f});
+    REQUIRE(out[0] + out[1] == Catch::Approx(1.0f).margin(1e-4f));
+}
+
+TEST_CASE("GitService reports failing git commands through the exit code", "[git]") {
+    const std::filesystem::path repoRoot(HELA_SOURCE_DIR);
+    hela::git::GitService git;
+    std::string output;
+    REQUIRE(git.runGitCommand(repoRoot, "--version", &output));
+    REQUIRE(output.find("git version") != std::string::npos);
+
+    output.clear();
+    REQUIRE_FALSE(git.runGitCommand(
+        repoRoot, "rev-parse --verify refs/heads/hela-no-such-branch-xyz", &output));
+    REQUIRE_FALSE(output.empty());
+}
+
+TEST_CASE("CompilerDetector scans toolchains and reports safe misses", "[extensions][compilers]") {
+    using hela::ext::CompilerDetector;
+
+    REQUIRE(CompilerDetector::findOnPath("hela_definitely_missing_tool_xyz").empty());
+
+    CompilerDetector detector;
+    detector.refresh(false); // path/location scan without spawning version probes
+    const auto results = detector.results();
+    REQUIRE(results.size() >= 8);
+    for (const auto& info : results) {
+        REQUIRE((info.available == !info.executable.empty()));
+        if (info.available) {
+            REQUIRE_FALSE(info.id.empty());
+            REQUIRE_FALSE(info.language.empty());
+        }
+    }
+    REQUIRE(detector.availableCount() <= results.size());
+    REQUIRE_FALSE(detector.find("hela-no-such-compiler").has_value());
+    if (auto found = detector.findForLanguage("rust"); found.has_value()) {
+        REQUIRE(found->available);
+        REQUIRE_FALSE(found->executable.empty());
+    }
+}
+
+TEST_CASE("ExtensionManager resolves manifests, conflicts, duplicates and toggles",
+          "[extensions][manager]") {
+    namespace fs = std::filesystem;
+    using namespace hela::ext;
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const fs::path root = fs::temp_directory_path() /
+                          ("hela-ext-manager-" + std::to_string(static_cast<long long>(stamp)));
+    fs::create_directories(root / "extensions" / "acme");
+
+    {
+        std::ofstream out(root / "extensions" / "acme" / "extension.json", std::ios::binary);
+        out << R"JSON({
+            "id": "acme.lang",
+            "name": "Acme Language",
+            "version": "1.0.0",
+            "priority": 5,
+            "languages": [
+                { "id": "acme", "displayName": "Acme", "extensions": [".zz"],
+                  "compilers": ["hela_missing_compiler"], "tools": ["hela_missing_tool"] },
+                { "id": "cpp", "extensions": [".cpp"], "grammar": "c", "compilers": ["gcc"] }
+            ]
+        })JSON";
+    }
+    {
+        // Same extension id, higher version at the same priority: replaces v1.0.0.
+        // Loose JSON files directly inside the extensions directory are manifests too.
+        std::ofstream out(root / "extensions" / "dup.json", std::ios::binary);
+        out << R"JSON({
+            "id": "acme.lang",
+            "name": "Acme Language",
+            "version": "2.1.0",
+            "priority": 5,
+            "languages": [
+                { "id": "acme", "displayName": "Acme", "extensions": [".zz2"],
+                  "filenames": ["AcmeFile"], "compilers": ["hela_missing_compiler"],
+                  "tools": ["hela_missing_tool"] },
+                { "id": "cpp", "extensions": [".cpp"], "grammar": "c", "compilers": ["gcc"] }
+            ]
+        })JSON";
+    }
+    {
+        std::ofstream out(root / "extensions" / "broken.json", std::ios::binary);
+        out << "{ this is not valid json";
+    }
+
+    hela::HelaConfig config;
+    config.extensionsEnabled = true;
+    config.compilerScanEnabled = false;
+    hela::notifications().clear();
+
+    ExtensionManager manager;
+    manager.init(config, root);
+
+    // Built-in language rules are available even before a compiler scan.
+    {
+        const auto rust = manager.languageForFilename("main.rs");
+        REQUIRE(rust.has_value());
+        REQUIRE(rust->languageId == "rust");
+        REQUIRE(rust->extensionId == "hela.rust");
+    }
+
+    // The newer duplicate replaced the older manifest.
+    const auto acmeRule = manager.languageForFilename("sample.zz2");
+    REQUIRE(acmeRule.has_value());
+    REQUIRE(acmeRule->languageId == "acme");
+    REQUIRE(acmeRule->extensionId == "acme.lang");
+    REQUIRE_FALSE(manager.languageForFilename("sample.zz").has_value());
+    REQUIRE(manager.languageForFilename("AcmeFile").has_value());
+
+    // The competing .cpp rule at lower priority lost to the built-in.
+    const auto cppRule = manager.languageForFilename("main.cpp");
+    REQUIRE(cppRule.has_value());
+    REQUIRE(cppRule->extensionId == "hela.cpp");
+
+    const auto conflicts = manager.conflicts();
+    bool hasDuplicateIdConflict = false;
+    bool hasPatternConflict = false;
+    bool hasLanguageConflict = false;
+    for (const auto& record : conflicts) {
+        if (record.scope == "extension" && record.subject == "acme.lang" &&
+            record.winner.find("2.1.0") != std::string::npos) {
+            hasDuplicateIdConflict = true;
+        }
+        if (record.scope == "pattern" && record.subject == ".cpp" &&
+            record.winner == "hela.cpp" && record.loser == "acme.lang") {
+            hasPatternConflict = true;
+        }
+        if (record.scope == "language" && record.subject == "cpp" &&
+            record.winner == "hela.cpp" && record.loser == "acme.lang") {
+            hasLanguageConflict = true;
+        }
+    }
+    REQUIRE(hasDuplicateIdConflict);
+    REQUIRE(hasPatternConflict);
+    REQUIRE(hasLanguageConflict);
+
+    // Invalid manifests and conflicts are surfaced through notifications.
+    bool hasManifestWarning = false;
+    bool hasConflictWarning = false;
+    for (const auto& entry : hela::notifications().snapshot()) {
+        if (entry.severity == hela::NotificationSeverity::Warning &&
+            entry.title.find("Extension manifest") != std::string::npos) {
+            hasManifestWarning = true;
+        }
+        if (entry.severity == hela::NotificationSeverity::Warning &&
+            entry.source == "Extensions" && entry.title.find("Conflict") != std::string::npos) {
+            hasConflictWarning = true;
+        }
+    }
+    REQUIRE(hasManifestWarning);
+    REQUIRE(hasConflictWarning);
+
+    // Disabling the extension removes its language rule; re-enabling restores it.
+    REQUIRE(manager.setExtensionEnabled("acme.lang", false));
+    manager.drainUi();
+    REQUIRE_FALSE(manager.languageForFilename("sample.zz2").has_value());
+    REQUIRE(manager.languageForFilename("main.cpp").has_value());
+    REQUIRE_FALSE(manager.setExtensionEnabled("hela.no-such-ext", true));
+
+    REQUIRE(manager.setExtensionEnabled("acme.lang", true));
+    manager.drainUi();
+    REQUIRE(manager.languageForFilename("sample.zz2").has_value());
+
+    // Concurrent queries and reload requests keep the snapshot consistent.
+    std::atomic<int> failures{0};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; ++i) {
+        threads.emplace_back([&manager, &failures]() {
+            for (int k = 0; k < 60; ++k) {
+                const auto rule = manager.languageForFilename("file.cpp");
+                if (!rule || rule->extensionId != "hela.cpp") {
+                    failures.fetch_add(1);
+                }
+                manager.requestReload();
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    manager.drainUi();
+    REQUIRE(failures.load() == 0);
+    const auto afterRace = manager.languageForFilename("file.cpp");
+    REQUIRE(afterRace.has_value());
+    REQUIRE(afterRace->extensionId == "hela.cpp");
+
+    // With compiler detection applied, the missing toolchain is reported.
+    config.compilerScanEnabled = true;
+    manager.init(config, root);
+    manager.waitForCompilerScan();
+    REQUIRE(manager.compilersScanned());
+    const auto acmeLanguage = manager.languageById("acme");
+    REQUIRE(acmeLanguage.has_value());
+    REQUIRE_FALSE(acmeLanguage->compilerAvailable);
+    REQUIRE(acmeLanguage->status.find("missing compiler") != std::string::npos);
+    REQUIRE(acmeLanguage->status.find("hela_missing_compiler") != std::string::npos);
+    REQUIRE_FALSE(manager.compilerForLanguage("acme").has_value());
+
+    manager.shutdown();
+    fs::remove_all(root);
+}
+
+
+
+
 
 
 

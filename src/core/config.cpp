@@ -53,6 +53,18 @@ HelaConfig HelaConfig::fromTomlString(const std::string& tomlText) {
                 cfg.continuityDirectory = *dir;
             }
         }
+
+        if (auto ex = tbl["extensions"].as_table()) {
+            if (auto en = (*ex)["enabled"].value<bool>()) {
+                cfg.extensionsEnabled = *en;
+            }
+            if (auto dir = (*ex)["directory"].value<std::string>()) {
+                cfg.extensionsDirectory = *dir;
+            }
+            if (auto scan = (*ex)["scan_compilers"].value<bool>()) {
+                cfg.compilerScanEnabled = *scan;
+            }
+        }
     } catch (const toml::parse_error& err) {
         logger()->warn("Failed to parse TOML config: {}", err.description());
     }

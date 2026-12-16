@@ -30,6 +30,9 @@ private:
     void paintGraph(RPainter* painter, float width, float height);
     void rebuildChangesList();
     void rebuildWorkflowRuns();
+    void runRemoteCommand(const std::string& label, const std::string& args,
+                          const std::string& successText);
+    void reportGitError(const std::string& action, const std::string& detail);
 
     git::GitService& m_git;
     std::function<void(const std::filesystem::path&)> m_onOpenFile;

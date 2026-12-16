@@ -78,6 +78,12 @@ bool LspClient::start(const std::string& command, const std::filesystem::path& w
 
     PROCESS_INFORMATION pi{};
     std::string cmdCopy = command;
+    if (cmdCopy.find(' ') != std::string::npos) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(cmdCopy, ec)) {
+            cmdCopy = "\"" + cmdCopy + "\"";
+        }
+    }
     const std::string cwd = workspaceRoot.string();
     BOOL ok = CreateProcessA(
         nullptr, cmdCopy.data(), nullptr, nullptr, TRUE,

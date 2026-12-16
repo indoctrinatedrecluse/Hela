@@ -19,6 +19,11 @@ struct HelaConfig {
     int continuityCheckpointMs = 2000;
     std::string continuityDirectory = ".hela/continuity";
 
+    // [extensions] language support extension manager + compiler detection
+    bool extensionsEnabled = true;
+    std::string extensionsDirectory = "extensions";
+    bool compilerScanEnabled = true;
+
     /// Parse configuration from a TOML string. Missing keys retain defaults.
     static HelaConfig fromTomlString(const std::string& tomlText);
 

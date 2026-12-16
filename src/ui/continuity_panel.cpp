@@ -1,5 +1,6 @@
 #include "ui/continuity_panel.hpp"
 #include "bridge/continuity_bridge.hpp"
+#include "ui/ui_utils.hpp"
 
 #include <ctime>
 #include <string>
@@ -35,13 +36,13 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     , m_onRestore(std::move(onRestore)) {
     m_root = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(m_root, 6.0f);
+    Rwidget_set_clipping(m_root, R_TRUE);
 
-    Rid headerRow = Rwidget_create(R_WIDGET_HBOX);
+    Rid headerRow = Rwidget_create(R_WIDGET_WRAP_BOX);
     Rpanel_set_spacing(headerRow, 4.0f);
     Rwidget_add_child(m_root, headerRow);
 
-    Rid title = Rlabel_create("Continuity Notes Journal");
-    Rslot_set_fill(title, 1.0f);
+    Rid title = makeWrappedLabel("Continuity Notes Journal");
     Rwidget_add_child(headerRow, title);
 
     Rid refreshBtn = Rbutton_create("Refresh");
@@ -50,7 +51,7 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     }, this);
     Rwidget_add_child(headerRow, refreshBtn);
 
-    Rid actionRow = Rwidget_create(R_WIDGET_HBOX);
+    Rid actionRow = Rwidget_create(R_WIDGET_WRAP_BOX);
     Rpanel_set_spacing(actionRow, 4.0f);
     Rwidget_add_child(m_root, actionRow);
 
@@ -65,7 +66,6 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
     Rwidget_add_child(actionRow, checkpointBtn);
 
     Rid restoreBtn = Rbutton_create("Restore Last Note");
-    Rslot_set_fill(restoreBtn, 1.0f);
     Rbutton_set_clicked_callback(restoreBtn, [](Rid, void* ud) {
         auto* self = static_cast<ContinuityPanel*>(ud);
         if (self->m_onRestore) {
@@ -77,25 +77,27 @@ ContinuityPanel::ContinuityPanel(ContinuityBridge& bridge,
 
     Rid scrollBox = Rwidget_create(R_WIDGET_SCROLL_BOX);
     Rslot_set_fill(scrollBox, 1.0f);
+    configureHiddenScroll(scrollBox);
     Rwidget_add_child(m_root, scrollBox);
 
     Rid content = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(content, 6.0f);
+    Rwidget_set_clipping(content, R_TRUE);
     Rwidget_add_child(scrollBox, content);
 
-    m_engineLabel = Rlabel_create("Engine: (resolving...)");
+    m_engineLabel = makeWrappedLabel("Engine: (resolving...)");
     Rwidget_add_child(content, m_engineLabel);
 
-    m_noteLabel = Rlabel_create("Note: (waiting for the active Zep buffer)");
+    m_noteLabel = makeWrappedLabel("Note: (waiting for the active Zep buffer)");
     Rwidget_add_child(content, m_noteLabel);
 
-    m_storeLabel = Rlabel_create("Journal: (idle)");
+    m_storeLabel = makeWrappedLabel("Journal: (idle)");
     Rwidget_add_child(content, m_storeLabel);
 
-    m_recoveredLabel = Rlabel_create("");
+    m_recoveredLabel = makeWrappedLabel("");
     Rwidget_add_child(content, m_recoveredLabel);
 
-    m_policyLabel = Rlabel_create("");
+    m_policyLabel = makeWrappedLabel("");
     Rwidget_add_child(content, m_policyLabel);
 
     refresh();
