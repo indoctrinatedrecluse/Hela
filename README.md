@@ -9,6 +9,7 @@
 [![UI](https://img.shields.io/badge/GUI%20%26%20Renderer-Raven%20(C11%20%2F%20GPU)-8A2BE2?style=for-the-badge&logo=c)](https://github.com/oscar-soirey/Raven)
 [![Notes Journal](https://img.shields.io/badge/Notes%20Journal-Continuity%20(C%20ABI%20v1)-24292F?style=for-the-badge&logo=rust)](https://github.com/jatoran/continuity)
 [![Build](https://img.shields.io/badge/Build-CMake%20%2B%20Ninja-064F8C?style=for-the-badge&logo=cmake)](https://cmake.org/)
+[![Release](https://img.shields.io/badge/Release-v0.1.0-gold?style=for-the-badge)](https://github.com/indoctrinatedrecluse/Hela/releases/tag/v0.1.0)
 [![License](https://img.shields.io/badge/License-MPL%202.0-orange?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -25,28 +26,28 @@
 
 Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary targets), while keeping its architecture **cross-platform ready** for Linux and macOS through Zep's portable C++ core and Raven's multi-platform backends.
 
-> For planned milestones and feature rollout details, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
+> **Hela v0.1.0** is the first tagged release; Windows x64 archives are built by the GitHub Actions release workflow on `v*.*.*` tags. For upcoming milestones, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
-## Planned Technology Stack
+## Technology Stack
 
 | Layer | Technology / Library | Purpose & Role in Hela |
 | :--- | :--- | :--- |
 | **Languages** | **C++20** & **C11** | C++20 for Zep, editor orchestration, LSP, and plugin bindings; C11 for Raven and native C dependencies. |
-| **Build & Tooling** | **CMake** + **Ninja** | Unified mixed C/C++ build system across Zep, Raven, and third-party modules. |
-| **Dependencies** | **vcpkg** / **CMake FetchContent** | Reproducible native dependency management across Windows (primary), Linux, and macOS. |
-| **Editor Core** | **[Rezonality/zep](https://github.com/Rezonality/zep)** | Headless text buffer, Vim/standard editing modes, cursors, selections, undo/redo, and split state. |
+| **Build & Tooling** | **CMake** + **Ninja** + **GitHub Actions** | Unified mixed C/C++ build across Zep, Raven, and third-party modules (`scripts/build.ps1`, `windows-ninja` preset); the release workflow packages Windows x64 archives plus SHA-256 checksums on `v*.*.*` tags. |
+| **Dependencies** | **CMake FetchContent** | Pinned, reproducible native dependencies: spdlog, nlohmann/json, toml++, Tree-sitter (+ C++ grammar), Asio, libgit2, efsw, libvterm, Lua/sol2, Catch2, and the SHA-256-verified Continuity SDK. |
+| **Editor Core** | **[Rezonality/zep](https://github.com/Rezonality/zep)** | Headless text buffer, Vim/standard editing modes, cursors, selections, undo/redo, and split state, extended with `HelaSyntax` and the snippet engine. |
 | **GUI & Rendering** | **[oscar-soirey/Raven](https://github.com/oscar-soirey/Raven)** | Native windowing, GPU-accelerated rendering, layouts, chrome, custom widgets (`R_WIDGET_CUSTOM` / `raven_draw.h`), and viewports (`Rviewport`). |
 | **Notes Journal** | **[jatoran/continuity](https://github.com/jatoran/continuity)** (C ABI v1) | Crash-safe keystroke journal: mirrors the Zep buffer into revision-tracked engine edits with Hela-owned snapshot + journal persistence and recovery. |
-| **Syntax & AST** | **Tree-sitter** | Fast, incremental C parsing for syntax highlighting, code folding, smart indentation, breadcrumbs, and structural text objects. |
-| **LSP & Async I/O** | **Asio** (or **libuv**) + **nlohmann/json** / **simdjson** | Asynchronous JSON-RPC communication over stdio/pipes with language servers for diagnostics, completions, hover, and go-to-definition. |
-| **Git Integration** | **libgit2** | In-process Git status, gutter diff markers, inline blame, staging, and branch inspection. |
-| **Search & Indexing** | **ripgrep** (`rg --json`) / **PCRE2** / **RE2** + **efsw** | `.gitignore`-aware project-wide regex search, fuzzy file finding, and background filesystem watching. |
-| **Terminal** | **libvterm** + **ConPTY** (Win) / `forkpty` (POSIX) | Embedded terminal emulation rendered inside a Raven custom widget. |
-| **Scripting / Plugins** | **LuaJIT + sol2** *or* **Raven Script** | Extensibility layer for user commands, keymaps, and editor automation. |
-| **Config & Telemetry** | **toml++** (or **nlohmann/json**) + **spdlog** | Human-friendly configuration/theming and structured multithreaded logging. |
-| **Testing** | **Catch2** (or **doctest**) | Headless unit and integration testing for the Zep–Raven bridge, LSP client, and buffer logic. |
+| **Syntax & AST** | **Tree-sitter** + **Helheim syntax profiles/lexer** | Incremental C/C++ parsing for folds, breadcrumbs, and tokens, plus 60+ language lexer profiles registered through `HelaSyntax` for multi-language highlighting, decorators, markup, JSON/YAML/TOML/Prisma, CSS, and Markdown. |
+| **LSP & Async I/O** | **Asio** + **nlohmann/json** | JSON-RPC over stdio/pipes on Asio worker threads; `LspManager` selects and runs language servers per language, syncs documents, collects diagnostics, and brokers snippet-aware completions. |
+| **Git Integration** | **libgit2** + **git/gh CLI** | In-process repository status, line diffs, blame, staging, commits, and revwalk, plus `git` command output and GitHub Actions run inspection in Visual Git Studio. |
+| **Search & Indexing** | **In-process C++ search** + **efsw** | Project-wide literal/ECMAScript-regex search skipping `.git`, `build`, `third_party`, and `node_modules`; fuzzy subsequence scoring and an `efsw`-watched workspace file index. |
+| **Terminal** | **libvterm** + **ConPTY** (Win) / `forkpty` (POSIX) | Embedded VT100/xterm terminal emulation with scrollback and resize, rendered inside a Raven custom widget. |
+| **Scripting / Plugins** | **Lua 5.4 + sol2** + **Raven Script** | Lua plugin host (`plugins/*.lua`) for commands and automation, plus Raven Script (`.rvs`) bindings for UI actions. |
+| **Config & Diagnostics** | **toml++** + **nlohmann/json** + **spdlog** | `hela.toml` configuration, extension manifests/state, structured multithreaded logging, notification sink, and crash diagnostics. |
+| **Testing** | **Catch2** | Headless `hela_tests` coverage for notifications, extensions, compiler/tool catalogs, syntax, LSP parsing, snippets, search, panes, Continuity, and Git exit codes. |
 
 ---
 
@@ -64,11 +65,11 @@ Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary target
 - **Input, UTF-8/IME & Clipboard:** Raven's raw key events (including Vim `Esc` / `Ctrl+[` and modifier chords), UTF-8/IME character input, mouse/scroll/resize events, and OS clipboard hooks must map cleanly into Zep's input pipeline.
 
 ### Supporting Stack Decisions
-- **Tree-sitter Over Regex-Only Highlighting:** Incremental C parsing feeds AST-backed syntax tokens, code folding, smart indentation, breadcrumbs, and structural text objects directly into Zep.
-- **Non-Blocking LSP I/O:** `asio` or `libuv` manages language server child processes, stdio pipes, and timers off the UI thread, paired with `nlohmann/json` (ergonomics) or `simdjson` (high-throughput parsing for large payloads).
-- **Search & Git:** `libgit2` runs in-process for gutter diffs, blame, and branch state; project-wide search pairs `efsw` (or OS-native watchers) and an in-process `fzy`-style fuzzy scorer with either `ripgrep` (`rg --json`) or worker-thread `PCRE2`/`RE2`.
-- **Terminal & Scripting Trade-offs:** `libvterm` + Windows **ConPTY** (keeping `forkpty` open for POSIX) renders inside a Raven custom widget. For extensibility, **Raven Script** (built into Raven) will be evaluated before introducing **LuaJIT + `sol2`** so we avoid redundant scripting runtimes unless needed.
-- **Diagnostics & Headless Testing:** `spdlog` provides thread-safe logging across Raven's render threads, async LSP, and watchers; `Catch2` / `doctest` enables headless testing of the bridge, LSP protocol, and buffer logic without spinning up a GUI window.
+- **Tree-sitter + Multi-Language Lexing:** Incremental C/C++ parsing feeds AST-backed tokens, fold ranges, and breadcrumbs into Zep, while the Helheim syntax profiles/lexer provide 60+ language grammars for languages without a bundled Tree-sitter grammar.
+- **Non-Blocking LSP I/O:** A standalone **Asio** `io_context` with a work guard and dedicated worker threads manages language server child processes and stdio/pipes; **nlohmann/json** handles JSON-RPC payloads, and `LspManager` marshals diagnostics, completions, and server events back onto the UI thread via `poll()`.
+- **Search & Git:** `libgit2` handles repository status, line diffs, blame, staging, commits, and history revwalk in-process, with the `git`/`gh` CLIs used for command output and GitHub Actions runs. Project search uses an in-process C++ scanner with literal/ECMAScript-regex matching plus a fuzzy subsequence scorer and an `efsw`-backed workspace file index.
+- **Terminal & Scripting:** `libvterm` + Windows **ConPTY** (with `forkpty` on POSIX) renders inside a Raven custom widget. Extensibility ships both **Lua 5.4 + `sol2`** (plugins and custom commands) and **Raven Script** (`.rvs` UI actions), reloadable from the Plugins menu/command palette.
+- **Diagnostics & Headless Testing:** `spdlog` provides thread-safe logging across Raven's render threads, async LSP, and watchers, feeding the notification manager and crash handlers; **Catch2** drives headless `hela_tests` for the bridge, LSP protocol parsing, extensions, syntax, snippets, search, and buffer logic without spinning up a GUI window.
 
 ### Continuity Notes Bridge (Zep ↔ Continuity ↔ Raven)
 - **Tandem Roles:** **Zep** remains the editing source of truth, **Continuity** is the revision-tracked keystroke journal (`continuity_engine` C ABI v1, loaded at runtime from `continuity_engine.dll`), and **Raven** renders the `Continuity` tab, status-bar segment, and action surfaces.
@@ -100,7 +101,7 @@ Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary target
 
 ### Theme, UI Polish & Pantheon
 - **Helheim Theme (`src/ui/theme.*`):** Embedded Raven theme (`Look="RavenDark"`) with obsidian panels, frost-tinted text, gold accent, status colors, syntax palette, button/checkbox styles and per-class label typography (`hero`, `title`, `section`, `eyebrow`, `muted`, etc.). Zep's editor theme mirrors the same palette (background, line numbers, cursor, syntax, search highlight colors).
-- **Styled UI Primitives (`src/ui/ui_utils.hpp`):** Markdown-aware labels with escaping for dynamic text, bounded rounded cards, raised hero cards, tinted pills/tags, Lucide icon buttons and section headers. Panels and modals (Extensions, Notifications, Problems, Git Studio, Continuity, Command Palette, About, Find & Replace, Go to Line, Extensions modal, Pantheon) render structured cards, chips and colored Markdown instead of plain white text.
+- **Styled UI Primitives (`src/ui/ui_utils.hpp`):** Markdown-aware labels with escaping for dynamic text, bounded rounded cards, raised hero cards, tinted pills/tags, Lucide icon buttons and section headers. Panels and modals (Extensions, Notifications, Problems, Git Studio, Continuity, Command Palette, About, Find & Replace, Go to Line, Extensions modal, Mimir completions, Pantheon) render structured cards, chips and colored Markdown instead of plain white text.
 - **Help → Pantheon...:** A five-tab repository of Norse cosmology centered on **Hela** and **Helheim**: a procedurally painted half-living/half-corpse Hela medallion, all Nine Realms with rulers/elements/runes and deity face sprites, an Aesir–Vanir genealogy chart, a custom-painted cosmological timeline, a deity gallery with face medallions and lore, and cosmology/rune tables with Edda sources. Portrait sprites are drawn entirely with Raven primitives (`src/ui/deity_portrait.*`, dataset in `src/ui/pantheon_data.*`).
 
 ### Editor QoL
@@ -113,9 +114,9 @@ Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary target
 
 ---
 
-## Planned Architecture (UML)
+## Architecture (UML)
 
-The architecture strictly separates **Raven** (UI shell & GPU rendering), **Zep** (editing core & buffer state), the **Hela Bridge** (display adapter, font metrics, and input routing), and **Async Background Services** (Tree-sitter, LSP, Git, Search, Terminal).
+The architecture separates **Raven** (UI shell & GPU rendering), **Zep** (editing core & buffer state), the **Hela Bridge** (display adapter, font metrics, and input routing), and the editor services around them (`HelaSyntax`, `LspManager`, snippets/extensions, Continuity, Git, Search, Terminal, and scripting).
 
 ```mermaid
 classDiagram
@@ -123,7 +124,8 @@ classDiagram
 
     class HelaApp {
         +init()
-        +runEventLoop()
+        +run()
+        +frameTick()
         +shutdown()
     }
 
@@ -156,48 +158,98 @@ classDiagram
         +renderToDisplay()
     }
 
-    class ServiceBus {
-        <<Async Worker Pool>>
-        +Asio / libuv Event Loop
-        +dispatchToUIThread()
+    class HelaSyntax {
+        <<Syntax Provider>>
+        +SelectSyntaxProvider()
+        +UpdateSyntax()
     }
 
-    class TreeSitterService {
-        +parseIncremental()
-        +queryHighlights()
-        +getFolds()
+    class ExtensionManager {
+        +drainUi()
+        +languageForPath()
+        +snippetsForLanguage()
+        +lspServersForLanguage()
+        +syntaxMappings()
+        +extensionDetected()
     }
 
-    class LspClient {
-        +startServer()
-        +sendJsonRpc()
-        +handleDiagnostics()
+    class SnippetEngine {
+        <<Editor Utility>>
+        +expandSnippet()
+    }
+
+    class LspManager {
+        <<Async LSP Orchestrator>>
+        +openDocument()
+        +updateDocument()
         +requestCompletion()
+        +poll()
+        +diagnosticsForPath()
     }
 
-    class GitAndSearchService {
-        +libgit2StatusAndDiff()
-        +ripgrepSearch()
-        +fuzzyIndex()
-        +efswWatch()
+    class LspTransport {
+        <<Asio JSON-RPC>>
+        +start()
+        +send()
+        +post()
     }
 
-    class TerminalAndScript {
-        +libvtermConPTY()
-        +luaOrRavenScript()
+    class ContinuityBridge {
+        <<Crash-safe Journal>>
+        +sync()
+        +checkpoint()
+        +tick()
+        +status()
+    }
+
+    class GitService {
+        <<libgit2 + git/gh CLI>>
+        +status()
+        +changedFiles()
+        +blameLine()
+        +lineDiff()
+        +fetchWorkflowRuns()
+    }
+
+    class WorkspaceSearch {
+        <<efsw + in-process search>>
+        +setRoot()
+        +query()
+        +searchProject()
+    }
+
+    class TerminalWidget {
+        <<libvterm + ConPTY/forkpty>>
+        +start()
+        +feedBytes()
+        +widget()
+    }
+
+    class ScriptHosts {
+        <<Lua 5.4 + Raven Script>>
+        +runString()
+        +loadDirectory()
+        +loadFile()
     }
 
     HelaApp --> RavenShell : hosts
     HelaApp --> ZepCore : owns
-    HelaApp --> ServiceBus : manages
+    HelaApp --> ExtensionManager : queries packs/snippets
+    HelaApp --> LspManager : manages
+    HelaApp --> ContinuityBridge : mirrors buffer
+    HelaApp --> GitService : uses
+    HelaApp --> WorkspaceSearch : uses
+    HelaApp --> TerminalWidget : embeds
+    HelaApp --> ScriptHosts : loads plugins
+    HelaApp --> SnippetEngine : expands snippets
     RavenShell --> ZepRavenBridge : custom widget & input callbacks
     ZepRavenBridge --> ZepCore : translates input & metrics
     ZepCore ..> ZepRavenBridge : emits draw primitives
-    ZepCore <--> ServiceBus : async requests & buffer updates
-    ServiceBus --> TreeSitterService
-    ServiceBus --> LspClient
-    ServiceBus --> GitAndSearchService
-    ServiceBus --> TerminalAndScript
+    ExtensionManager --> HelaSyntax : pattern → grammar mappings
+    HelaSyntax --> ZepCore : syntax providers
+    LspManager --> LspTransport : JSON-RPC I/O
+    LspManager --> SnippetEngine : completion insertion
+    ExtensionManager --> LspManager : ordered server candidates
 ```
 
 ---
