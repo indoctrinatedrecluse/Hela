@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ai/ai_settings.hpp"
 #include "core/config.hpp"
 #include "git/git_service.hpp"
 #include "lsp/lsp_manager.hpp"
@@ -31,6 +32,9 @@ class LuaHost;
 class RavenScriptHost;
 }
 namespace ui {
+class AiChatPanel;
+class AiSettingsDialog;
+class AntigravityPanel;
 class CommandPalette;
 class CompletionDialog;
 class ContinuityPanel;
@@ -84,6 +88,9 @@ private:
     void showNotificationsPanel();
     void showExtensionsPanel();
     void showExtensionsModal();
+    void showAIChatPanel();
+    void showAIProviderSettings();
+    void showAntigravityPanel();
     void showBottomTab(Rid content);
     void openCommandPalette();
     void openAbout();
@@ -161,6 +168,11 @@ private:
     std::unique_ptr<ui::ExtensionsPanel> m_extensionsPanel;
     std::unique_ptr<ui::NotificationsPanel> m_notificationsPanel;
     std::unique_ptr<ui::ProblemsPanel> m_problemsPanel;
+    std::unique_ptr<ui::AiChatPanel> m_aiChatPanel;
+    std::unique_ptr<ui::AiSettingsDialog> m_aiSettingsDialog;
+    std::unique_ptr<ui::AntigravityPanel> m_antigravityPanel;
+    std::unique_ptr<ai::SettingsStore> m_aiSettingsStore;
+    ai::Settings m_aiSettings;
     std::unique_ptr<ui::ExtensionsDialog> m_extensionsDialog;
     std::unique_ptr<ui::CompletionDialog> m_completion;
     std::unique_ptr<ui::FindReplaceDialog> m_findReplace;

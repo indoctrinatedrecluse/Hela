@@ -331,6 +331,44 @@ bool ZepRavenBridge::openFile(const std::filesystem::path& path) {
     return opened;
 }
 
+bool ZepRavenBridge::openVirtualDocument(const std::string& name, const std::string& text) {
+    if (name.empty()) {
+        return false;
+    }
+    bool opened = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_editor) {
+            return false;
+        }
+        Zep::ZepBuffer* buffer = nullptr;
+        for (auto* candidate : m_openBuffers) {
+            if (candidate && candidate->GetName() == name) {
+                buffer = candidate;
+                break;
+            }
+        }
+        if (!buffer) {
+            buffer = m_editor->GetEmptyBuffer(name);
+            if (!buffer) {
+                return false;
+            }
+            m_openBuffers.push_back(buffer);
+        }
+        buffer->SetText(text);
+        const auto found = std::find(m_openBuffers.begin(), m_openBuffers.end(), buffer);
+        opened = found != m_openBuffers.end() &&
+                 activateTabLocked(static_cast<int>(std::distance(m_openBuffers.begin(), found)));
+    }
+    if (opened) {
+        m_documentGeneration.fetch_add(1);
+        Rwidget_focus(m_widget);
+        Rwidget_invalidate(m_widget);
+        notifyActiveBufferChanged();
+    }
+    return opened;
+}
+
 void ZepRavenBridge::clearBufferMarkersLocked(Zep::ZepBuffer* buffer) {
     if (buffer) {
         for (auto& marker : m_searchMarkers) {

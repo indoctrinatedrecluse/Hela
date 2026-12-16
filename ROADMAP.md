@@ -8,8 +8,6 @@ This document tracks the phased implementation plan for **Hela**, moving from a 
 - **Cinematic background:** an animated, atmospheric Helheim backdrop behind the editor workspace.
 - **Thematic installer:** a styled installer experience matching Hela's Norse-mythos identity.
 - **Auto-updater:** built-in update checks and in-app release downloads.
-- **AI BYOK extension:** bring-your-own-key AI assistance as an extension.
-- **Antigravity extension:** integration using `agy` ACP.
 - **License gating (possibly):** optional license validation/gating for future distribution.
 
 ---

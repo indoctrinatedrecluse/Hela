@@ -4,6 +4,12 @@ All notable changes to **Hela** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.2] - 2026-12-16
+- Added a rounded BYOK AI chat with OpenAI-compatible, Gemini, Anthropic, DeepSeek, OpenRouter, and Ollama providers, encrypted API-key storage, endpoint configuration, model discovery, streaming responses, reasoning, and configurable tool permissions.
+- Added workspace-specific, bounded chat history, tool/write summaries, and editor diff review for both AI chat experiences.
+- Added an Antigravity ACP client with adapter detection/setup, manual sign-in guidance, Turbo mode, context selection, and permission prompts.
+- Added workspace-contained AI tools and virtual diff documents, with focused tests for settings, history, and write/diff behavior.
+
 ## [v0.1.1] - 2026-12-16
 - Fixed file handling to open documents as named tabs in a single editor view instead of splitting the editor, with visible per-tab close buttons and middle-click close support.
 

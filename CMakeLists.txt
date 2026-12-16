@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Hela
-    VERSION 0.1.1
+    VERSION 0.1.2
     DESCRIPTION "Hela - Norse-mythos-themed feature-heavy native text editor"
     LANGUAGES C CXX
 )
@@ -281,6 +281,12 @@ endif()
 # Hela Core Library
 # ---------------------------------------------------------------------------
 add_library(hela_core STATIC
+    src/ai/ai_settings.cpp
+    src/ai/antigravity_acp.cpp
+    src/ai/chat_store.cpp
+    src/ai/chat_types.cpp
+    src/ai/provider_client.cpp
+    src/ai/tool_executor.cpp
     src/app/hela_app.cpp
     src/bridge/continuity_bridge.cpp
     src/bridge/zep_raven_bridge.cpp
@@ -314,6 +320,9 @@ add_library(hela_core STATIC
     src/syntax/tree_sitter_session.cpp
     src/terminal/terminal_widget.cpp
     src/ui/about_dialog.cpp
+    src/ui/ai_chat_panel.cpp
+    src/ui/ai_settings_dialog.cpp
+    src/ui/antigravity_panel.cpp
     src/ui/command_palette.cpp
     src/ui/completion_dialog.cpp
     src/ui/continuity_panel.cpp
@@ -356,6 +365,9 @@ target_link_libraries(hela_core
         sol2_headers
         ${CMAKE_DL_LIBS}
 )
+if(WIN32)
+    target_link_libraries(hela_core PUBLIC winhttp crypt32 advapi32)
+endif()
 
 if(HELA_ENABLE_CONTINUITY AND HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
     target_compile_definitions(hela_core PUBLIC HELA_CONTINUITY_DLL_PATH="${HELA_CONTINUITY_DLL}")

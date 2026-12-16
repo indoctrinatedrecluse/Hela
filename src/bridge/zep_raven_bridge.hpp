@@ -39,6 +39,7 @@ public:
     Zep::ZepEditor& editor() { return *m_editor; }
 
     bool openFile(const std::filesystem::path& path);
+    bool openVirtualDocument(const std::string& name, const std::string& text);
     bool saveCurrentFile();
     bool saveCurrentFileAs(const std::filesystem::path& path);
     void toggleMode();

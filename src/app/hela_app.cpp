@@ -1,6 +1,8 @@
 #include "app/hela_app.hpp"
 #include "bridge/continuity_bridge.hpp"
 #include "bridge/zep_raven_bridge.hpp"
+#include "ai/ai_settings.hpp"
+#include "ai/chat_store.hpp"
 #include "core/logger.hpp"
 #include "core/notifications.hpp"
 #include "editor/snippet_engine.hpp"
@@ -11,6 +13,9 @@
 #include "search/project_search.hpp"
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
+#include "ui/ai_chat_panel.hpp"
+#include "ui/ai_settings_dialog.hpp"
+#include "ui/antigravity_panel.hpp"
 #include "ui/command_palette.hpp"
 #include "ui/completion_dialog.hpp"
 #include "ui/continuity_panel.hpp"
@@ -61,6 +66,24 @@ std::string joinItems(const std::vector<std::string>& items, const std::string& 
 
 } // namespace
 
+void HelaApp::showAIChatPanel() {
+    if (m_aiChatPanel) {
+        showBottomTab(m_aiChatPanel->widget());
+    }
+}
+
+void HelaApp::showAIProviderSettings() {
+    if (m_aiSettingsDialog) {
+        m_aiSettingsDialog->open(m_window);
+    }
+}
+
+void HelaApp::showAntigravityPanel() {
+    if (m_antigravityPanel) {
+        showBottomTab(m_antigravityPanel->widget());
+    }
+}
+
 HelaApp::HelaApp() = default;
 
 HelaApp::~HelaApp() {
@@ -92,6 +115,13 @@ bool HelaApp::init() {
     m_window = Rwindow_create(
         "HELA — Ruler of Helheim", m_config.windowWidth, m_config.windowHeight, R_WINDOW_DEFAULT);
     Rwindow_set_icon(m_window, nullptr, 0, 0);
+
+    m_aiSettingsStore = std::make_unique<ai::SettingsStore>(
+        ai::ChatStore::defaultDataRoot().string());
+    std::string aiSettingsError;
+    if (!m_aiSettingsStore->load(m_aiSettings, aiSettingsError)) {
+        logger()->warn("AI settings could not be loaded: {}", aiSettingsError);
+    }
 
     // Root overlay: layer 0 = IDE shell, layer 1 = ambient Helheim particle canvas
     Rid rootOverlay = Rwidget_create(R_WIDGET_OVERLAY);
@@ -216,6 +246,34 @@ bool HelaApp::init() {
 
     m_extensionsPanel = std::make_unique<ui::ExtensionsPanel>(*m_extensions);
     Rtab_view_add_tab(m_terminalPane, "Extensions", m_extensionsPanel->widget());
+
+    m_aiChatPanel = std::make_unique<ui::AiChatPanel>(
+        m_aiSettings, *m_aiSettingsStore, m_workspaceDir,
+        [this](const std::string& title, const std::string& diff) {
+            if (!m_bridge || !m_bridge->openVirtualDocument(title, diff)) {
+                notifications().post(NotificationSeverity::Error, "AI Chat",
+                                     "Could not open the requested diff", title);
+            }
+        },
+        [this]() { showAIProviderSettings(); });
+    m_aiChatPanel->setWindow(m_window);
+    Rtab_view_add_tab(m_terminalPane, "AI Chat", m_aiChatPanel->widget());
+    m_aiSettingsDialog = std::make_unique<ui::AiSettingsDialog>(
+        m_aiSettings, *m_aiSettingsStore, [this]() {
+            if (m_aiChatPanel) {
+                m_aiChatPanel->refreshModels();
+            }
+        });
+    m_antigravityPanel = std::make_unique<ui::AntigravityPanel>(
+        m_aiSettings, m_workspaceDir, *m_aiSettingsStore,
+        [this](const std::string& title, const std::string& diff) {
+            if (!m_bridge || !m_bridge->openVirtualDocument(title, diff)) {
+                notifications().post(NotificationSeverity::Error, "Antigravity",
+                                     "Could not open the requested diff", title);
+            }
+        });
+    m_antigravityPanel->setWindow(m_window);
+    Rtab_view_add_tab(m_terminalPane, "Antigravity", m_antigravityPanel->widget());
     Rtab_view_set_changed_callback(m_terminalPane, &HelaApp::onBottomTabChanged, this);
 
     // Assemble the constrained splits: sidebar 20% / editor column 80%,
@@ -446,6 +504,19 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
     }, this);
 
     Rmenu_add_separator(viewMenu);
+
+    Rid aiChatItem = Rmenu_add_item(viewMenu, "AI Chat: Show Panel");
+    Rmenu_item_set_clicked_callback(aiChatItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->showAIChatPanel();
+    }, this);
+    Rid aiKeysItem = Rmenu_add_item(viewMenu, "AI Chat: Provider Keys...");
+    Rmenu_item_set_clicked_callback(aiKeysItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->showAIProviderSettings();
+    }, this);
+    Rid antigravityItem = Rmenu_add_item(viewMenu, "Antigravity: Show Panel");
+    Rmenu_item_set_clicked_callback(antigravityItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->showAntigravityPanel();
+    }, this);
 
     Rid explorerItem = Rmenu_add_item(viewMenu, "Toggle File Explorer");
     Rmenu_item_set_shortcut(explorerItem, R_KEY_B, R_MOD_CTRL);
@@ -860,6 +931,9 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Toggle File Explorer", "View", "Ctrl+B", [this]() { toggleExplorer(); }});
     entries.push_back({"Toggle Terminal", "View", "Ctrl+`", [this]() { toggleTerminal(); }});
     entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
+    entries.push_back({"AI Chat: Show Panel", "View", "BYOK workspace assistant", [this]() { showAIChatPanel(); }});
+    entries.push_back({"AI Chat: Provider Keys...", "Tools", "API keys and model discovery", [this]() { showAIProviderSettings(); }});
+    entries.push_back({"Antigravity: Show Panel", "View", "Google Antigravity ACP client", [this]() { showAntigravityPanel(); }});
     entries.push_back({"Toggle Vim / Standard Mode", "Editor", "Switch keymap", [this]() { toggleEditorMode(); }});
     entries.push_back({"Find & Replace...", "Editor", "Ctrl+F", [this]() { openFindReplace(true); }});
     entries.push_back({"Go to Line...", "Editor", "Ctrl+G", [this]() { openGotoLine(); }});
@@ -1247,6 +1321,12 @@ void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
     if (m_extensions) {
         m_extensions->init(m_config, m_workspaceDir);
     }
+    if (m_aiChatPanel) {
+        m_aiChatPanel->setWorkspace(m_workspaceDir);
+    }
+    if (m_antigravityPanel) {
+        m_antigravityPanel->setWorkspace(m_workspaceDir);
+    }
     m_lsp.shutdown();
     m_lastSyncedDocGen = std::numeric_limits<uint64_t>::max();
     m_lastObservedDocGen = std::numeric_limits<uint64_t>::max();
@@ -1586,6 +1666,15 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
     if (m_extensionsDialog) {
         m_extensionsDialog->tick();
     }
+    if (m_aiChatPanel) {
+        m_aiChatPanel->tick();
+    }
+    if (m_aiSettingsDialog) {
+        m_aiSettingsDialog->tick();
+    }
+    if (m_antigravityPanel) {
+        m_antigravityPanel->tick();
+    }
 
     ++m_frameCounter;
     if (m_frameCounter % 10 == 0 && m_bridge) {
@@ -1631,6 +1720,9 @@ void HelaApp::shutdown() {
     m_findReplace.reset();
     m_gotoLine.reset();
     m_extensionsDialog.reset();
+    m_aiSettingsDialog.reset();
+    m_antigravityPanel.reset();
+    m_aiChatPanel.reset();
     m_notificationsPanel.reset();
     m_problemsPanel.reset();
     m_extensionsPanel.reset();
@@ -1646,6 +1738,7 @@ void HelaApp::shutdown() {
     m_particles.reset();
     m_terminal.reset();
     m_bridge.reset();
+    m_aiSettingsStore.reset();
     if (m_extensions) {
         m_extensions->shutdown();
         m_extensions.reset();

@@ -109,7 +109,7 @@ void showAboutDialog(Rid window) {
 
     Rwidget_add_child(heroText, makeStyledLabel("HELA", "hero"));
     Rwidget_add_child(heroText, makeMarkdownLabel(
-        "**Ruler of Helheim**  \xe2\x80\xa2  `Version 0.1.1`  \xe2\x80\xa2  Norse-mythos native editor"));
+        "**Ruler of Helheim**  \xe2\x80\xa2  `Version 0.1.2`  \xe2\x80\xa2  Norse-mythos native editor"));
     Rwidget_add_child(heroText, makeStyledLabel(
         "Forged from Zep (C++20 core), Raven (C11 / Vulkan UI), and Continuity (crash-safe notes).", "muted"));
 

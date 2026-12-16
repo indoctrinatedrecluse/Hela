@@ -1,6 +1,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 
+#include "ai/chat_store.hpp"
+#include "ai/chat_types.hpp"
+#include "ai/ai_settings.hpp"
+#include "ai/tool_executor.hpp"
 #include "bridge/continuity_bridge.hpp"
 #include "continuity/continuity_engine.hpp"
 #include "continuity/continuity_store.hpp"
@@ -45,6 +49,111 @@
 #include <vector>
 
 extern "C" const TSLanguage* tree_sitter_cpp();
+
+TEST_CASE("AI chat history trims old messages and bounds model context", "[ai]") {
+    hela::ai::Chat chat;
+    for (size_t i = 0; i < hela::ai::kMaxChatMessages + 2; ++i) {
+        chat.messages.push_back({"user", std::to_string(i), {}, {}, {}, {}, {}, 0});
+    }
+
+    hela::ai::boundHistory(chat);
+    REQUIRE(chat.messages.size() <= hela::ai::kMaxChatMessages);
+    REQUIRE(chat.messages.front().content == std::to_string(hela::ai::kMaxChatMessages / 2 + 1));
+
+    std::vector<hela::ai::Message> history;
+    for (size_t i = 0; i < hela::ai::kContextMessages + 5; ++i) {
+        history.push_back({"user", std::string(100, 'x'), {}, {}, {}, {}, {}, 0});
+    }
+    const auto context = hela::ai::contextWindow(history);
+    REQUIRE(context.size() == hela::ai::kContextMessages);
+    REQUIRE(context.front().content == history[5].content);
+    std::vector<hela::ai::Message> orphanedTools = {
+        {"tool", "orphan output", {}, {}, {}, "tool-id", "read_file", 0}
+    };
+    REQUIRE(hela::ai::contextWindow(orphanedTools).empty());
+    REQUIRE(std::string(hela::ai::defaultEndpoint(hela::ai::Provider::OpenRouter)) ==
+            "https://openrouter.ai/api/v1");
+}
+
+TEST_CASE("AI provider keys are protected and queried models persist", "[ai]") {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("hela-ai-settings-" + std::to_string(
+                          std::chrono::steady_clock::now().time_since_epoch().count()));
+    hela::ai::SettingsStore store(root.string());
+    hela::ai::Settings settings;
+    auto& openai = settings.providers[hela::ai::Provider::OpenAI];
+    openai.apiKey = "ai-settings-test-key";
+    openai.endpoint = "https://example.test/v1";
+    openai.model = "dynamic-model";
+    openai.queriedModels.push_back({"dynamic-model", "Dynamic Model", true});
+
+    std::string error;
+    REQUIRE(store.save(settings, error));
+    std::ifstream plain(root / "ai" / "settings.json", std::ios::binary);
+    const std::string contents((std::istreambuf_iterator<char>(plain)),
+                               std::istreambuf_iterator<char>());
+    REQUIRE(contents.find("ai-settings-test-key") == std::string::npos);
+    plain.close();
+
+    hela::ai::Settings restored;
+    REQUIRE(store.load(restored, error));
+    const auto& loaded = restored.providers.at(hela::ai::Provider::OpenAI);
+    REQUIRE(loaded.apiKey == "ai-settings-test-key");
+    REQUIRE(loaded.queriedModels.size() == 1);
+    REQUIRE(loaded.queriedModels.front().queried);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    REQUIRE_FALSE(ec);
+}
+
+TEST_CASE("AI workspace history archives, reopens and deletes chats", "[ai]") {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("hela-ai-history-" + std::to_string(
+                          std::chrono::steady_clock::now().time_since_epoch().count()));
+    const std::string workspace = (root / "workspace").string();
+    hela::ai::ChatStore store(root, workspace, "AIChat");
+    std::string error;
+    REQUIRE(store.load(error));
+    const std::string firstId = store.activeChat().id;
+    store.activeChat().messages.push_back({"user", "Remember this", {}, {}, {}, {}, {}, 1});
+    REQUIRE(store.save(error));
+    REQUIRE(store.startNew(error));
+    const std::string secondId = store.activeChat().id;
+    REQUIRE(store.chats().size() == 2);
+    REQUIRE(store.chats().front().archived);
+    REQUIRE(store.reopen(firstId, error));
+    REQUIRE(store.activeChat().id == firstId);
+    REQUIRE(store.activeChat().messages.front().content == "Remember this");
+    REQUIRE(store.erase(secondId, error));
+    REQUIRE(store.chats().size() == 1);
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    REQUIRE_FALSE(ec);
+}
+
+TEST_CASE("AI tool writes stay inside workspace and produce review diffs", "[ai]") {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("hela-ai-tools-" + std::to_string(
+                          std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(root);
+
+    const auto blocked = hela::ai::ToolExecutor::execute(
+        "write_file", {{"path", "../outside.txt"}, {"content", "no"}}, root);
+    REQUIRE_FALSE(blocked.success);
+
+    const auto written = hela::ai::ToolExecutor::execute(
+        "write_file", {{"path", "src/example.txt"}, {"content", "safe\n"}}, root);
+    REQUIRE(written.success);
+    REQUIRE(written.wroteFile);
+    REQUIRE(std::filesystem::exists(root / "src" / "example.txt"));
+    REQUIRE(written.change.diff.find("--- a/src/example.txt") != std::string::npos);
+    REQUIRE(hela::ai::ToolExecutor::combinedDiff({written.change}) == written.change.diff);
+
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    REQUIRE_FALSE(ec);
+}
 
 TEST_CASE("HelaConfig parses TOML overrides and preserves defaults", "[config]") {
     const std::string toml = R"(
