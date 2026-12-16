@@ -45,6 +45,9 @@ public:
     /// Returns a human-readable summary of active file & mode for the status bar.
     std::string activeBufferSummary();
     std::filesystem::path activeFilePath();
+    std::string activeBufferText();
+    void setActiveBufferText(const std::string& text);
+    bool isVimMode() const { return m_vimMode; }
 
     /// Polls Zep for cursor blink / pending refresh and invalidates the Raven widget when needed.
     void tick();

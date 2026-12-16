@@ -1,6 +1,8 @@
 #include "app/hela_app.hpp"
 #include "bridge/zep_raven_bridge.hpp"
 #include "core/logger.hpp"
+#include "script/lua_host.hpp"
+#include "script/raven_script_host.hpp"
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
 #include "ui/command_palette.hpp"
@@ -126,6 +128,31 @@ bool HelaApp::init() {
     Rwidget_add_child(rootOverlay, m_particles->widget());
 
     m_palette = std::make_unique<ui::CommandPalette>(m_window);
+
+    // Scripting hosts: Lua 5.4 + sol2 (editor plugins) and Raven Script (UI actions)
+    m_lua = std::make_unique<script::LuaHost>();
+    m_lua->setEditorHooks({
+        [this](const std::string& p) {
+            m_bridge->openFile(p);
+            updateStatusBar();
+        },
+        [this]() { return m_bridge->activeBufferText(); },
+        [this](const std::string& t) {
+            m_bridge->setActiveBufferText(t);
+            updateStatusBar();
+        },
+        [this]() { return m_bridge->isVimMode() ? std::string("VIM") : std::string("STANDARD"); }
+    });
+
+    m_ravenScript = std::make_unique<script::RavenScriptHost>();
+    m_ravenScript->init({
+        {"hela.save", [this]() { saveFile(); }},
+        {"hela.toggle_explorer", [this]() { toggleExplorer(); }},
+        {"hela.toggle_terminal", [this]() { toggleTerminal(); }},
+        {"hela.toggle_particles", [this]() { toggleParticles(); }},
+        {"hela.open_palette", [this]() { openCommandPalette(); }},
+    });
+    reloadPlugins();
 
     Rwindow_set_content(m_window, rootOverlay);
     Rwidget_focus(m_bridge->widget());
@@ -298,6 +325,17 @@ void HelaApp::toggleEditorMode() {
     }
 }
 
+void HelaApp::reloadPlugins() {
+    const auto pluginDir = m_workspaceDir / "plugins";
+    if (m_lua) {
+        const size_t count = m_lua->loadDirectory(pluginDir);
+        logger()->info("Lua plugins loaded from {}: {}", pluginDir.string(), count);
+    }
+    if (m_ravenScript) {
+        m_ravenScript->loadFile(pluginDir / "ui.rvs");
+    }
+}
+
 void HelaApp::openCommandPalette() {
     if (!m_palette) {
         return;
@@ -312,7 +350,17 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Toggle Terminal", "View", "Ctrl+`", [this]() { toggleTerminal(); }});
     entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
     entries.push_back({"Toggle Vim / Standard Mode", "Editor", "Switch keymap", [this]() { toggleEditorMode(); }});
+    entries.push_back({"Reload Lua & Raven Scripts", "Plugins", "plugins/*.lua, ui.rvs", [this]() { reloadPlugins(); }});
     entries.push_back({"About Hela", "Help", "Author, Links & MPL-2.0", [this]() { openAbout(); }});
+
+    if (m_lua) {
+        for (const auto& cmd : m_lua->commands()) {
+            const std::string cmdName = cmd.name;
+            entries.push_back({cmd.name, "Lua", cmd.detail, [this, cmdName]() {
+                m_lua->invokeCommand(cmdName);
+            }});
+        }
+    }
 
     // Index workspace files (shallow/bounded) for dynamic quick-open
     std::error_code ec;
@@ -398,6 +446,8 @@ void HelaApp::shutdown() {
         m_terminal->stop();
     }
     m_palette.reset();
+    m_ravenScript.reset();
+    m_lua.reset();
     m_particles.reset();
     m_terminal.reset();
     m_bridge.reset();

@@ -9,12 +9,104 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <pty.h>
+#include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #endif
 
 #include <algorithm>
 #include <cstring>
 
 namespace hela::terminal {
+
+namespace {
+
+void encodeUtf8(uint32_t cp, std::string& out) {
+    if (cp == 0) {
+        return;
+    }
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+void resolveColor(const VTermScreen* screen, VTermColor col, float& r, float& g, float& b) {
+    vterm_screen_convert_color_to_rgb(screen, &col);
+    r = static_cast<float>(col.rgb.red) / 255.0f;
+    g = static_cast<float>(col.rgb.green) / 255.0f;
+    b = static_cast<float>(col.rgb.blue) / 255.0f;
+}
+
+VTermModifier mapVtModifiers(Ruint rMods) {
+    int mods = VTERM_MOD_NONE;
+    if (rMods & R_MOD_SHIFT) {
+        mods |= VTERM_MOD_SHIFT;
+    }
+    if (rMods & R_MOD_ALT) {
+        mods |= VTERM_MOD_ALT;
+    }
+    if (rMods & R_MOD_CTRL) {
+        mods |= VTERM_MOD_CTRL;
+    }
+    return static_cast<VTermModifier>(mods);
+}
+
+VTermKey mapVtKey(RKey key) {
+    switch (key) {
+    case R_KEY_ENTER:
+    case R_KEY_KP_ENTER:
+        return VTERM_KEY_ENTER;
+    case R_KEY_TAB:
+        return VTERM_KEY_TAB;
+    case R_KEY_BACKSPACE:
+        return VTERM_KEY_BACKSPACE;
+    case R_KEY_ESCAPE:
+        return VTERM_KEY_ESCAPE;
+    case R_KEY_UP:
+        return VTERM_KEY_UP;
+    case R_KEY_DOWN:
+        return VTERM_KEY_DOWN;
+    case R_KEY_LEFT:
+        return VTERM_KEY_LEFT;
+    case R_KEY_RIGHT:
+        return VTERM_KEY_RIGHT;
+    case R_KEY_INSERT:
+        return VTERM_KEY_INS;
+    case R_KEY_DELETE:
+        return VTERM_KEY_DEL;
+    case R_KEY_HOME:
+        return VTERM_KEY_HOME;
+    case R_KEY_END:
+        return VTERM_KEY_END;
+    case R_KEY_PAGE_UP:
+        return VTERM_KEY_PAGEUP;
+    case R_KEY_PAGE_DOWN:
+        return VTERM_KEY_PAGEDOWN;
+    default:
+        if (key >= R_KEY_F1 && key <= R_KEY_F12) {
+            return static_cast<VTermKey>(VTERM_KEY_FUNCTION(1 + (key - R_KEY_F1)));
+        }
+        return VTERM_KEY_NONE;
+    }
+}
+
+} // namespace
 
 struct TerminalWidget::Impl {
 #ifdef _WIN32
@@ -23,13 +115,41 @@ struct TerminalWidget::Impl {
     HANDLE hPipeOutRead = INVALID_HANDLE_VALUE;
     HANDLE hProcess = INVALID_HANDLE_VALUE;
     HANDLE hThread = INVALID_HANDLE_VALUE;
+#else
+    int masterFd = -1;
+    pid_t childPid = -1;
 #endif
 };
 
 TerminalWidget::TerminalWidget()
     : m_font(Rfont_get_monospace())
     , m_impl(new Impl()) {
-    m_lines.emplace_back("Helheim Terminal (ConPTY)");
+    m_vt = vterm_new(m_rows, m_cols);
+    vterm_set_utf8(m_vt, 1);
+    vterm_output_set_callback(m_vt, &TerminalWidget::onVtOutput, this);
+
+    static const VTermScreenCallbacks kScreenCallbacks = {
+        &TerminalWidget::onDamage,
+        nullptr,
+        &TerminalWidget::onMoveCursor,
+        nullptr,
+        nullptr,
+        &TerminalWidget::onResize,
+        &TerminalWidget::onSbPushLine,
+        &TerminalWidget::onSbPopLine,
+        nullptr,
+    };
+
+    m_screen = vterm_obtain_screen(m_vt);
+    vterm_screen_enable_altscreen(m_screen, 1);
+    vterm_screen_set_callbacks(m_screen, &kScreenCallbacks, this);
+
+    VTermColor defaultFg{};
+    VTermColor defaultBg{};
+    vterm_color_rgb(&defaultFg, 204, 224, 240);
+    vterm_color_rgb(&defaultBg, 11, 14, 19);
+    vterm_state_set_default_colors(vterm_obtain_state(m_vt), &defaultFg, &defaultBg);
+    vterm_screen_reset(m_screen, 1);
 
     m_widget = Rwidget_create(R_WIDGET_CUSTOM);
     Rwidget_set_focusable(m_widget, R_TRUE);
@@ -40,6 +160,11 @@ TerminalWidget::TerminalWidget()
 
 TerminalWidget::~TerminalWidget() {
     stop();
+    if (m_vt) {
+        vterm_free(m_vt);
+        m_vt = nullptr;
+        m_screen = nullptr;
+    }
     delete m_impl;
     m_impl = nullptr;
 }
@@ -112,15 +237,51 @@ bool TerminalWidget::start(const std::string& workingDir) {
             if (!ReadFile(m_impl->hPipeOutRead, buf, sizeof(buf), &bytesRead, nullptr) || bytesRead == 0) {
                 break;
             }
-            appendOutput(std::string(buf, bytesRead));
+            feedBytes(std::string_view(buf, bytesRead));
         }
         m_running.store(false);
     });
 
     return true;
 #else
-    (void)workingDir;
-    return false;
+    if (m_running.load()) {
+        return true;
+    }
+    struct winsize ws{};
+    ws.ws_col = static_cast<unsigned short>(m_cols);
+    ws.ws_row = static_cast<unsigned short>(m_rows);
+    int masterFd = -1;
+    pid_t pid = forkpty(&masterFd, nullptr, nullptr, &ws);
+    if (pid < 0) {
+        return false;
+    }
+    if (pid == 0) {
+        if (!workingDir.empty()) {
+            chdir(workingDir.c_str());
+        }
+        setenv("TERM", "xterm-256color", 1);
+        const char* shell = getenv("SHELL");
+        if (!shell) {
+            shell = "/bin/sh";
+        }
+        execlp(shell, shell, nullptr);
+        _exit(127);
+    }
+    m_impl->masterFd = masterFd;
+    m_impl->childPid = pid;
+    m_running.store(true);
+    m_readThread = std::thread([this]() {
+        char buf[4096];
+        while (m_running.load()) {
+            ssize_t n = read(m_impl->masterFd, buf, sizeof(buf));
+            if (n <= 0) {
+                break;
+            }
+            feedBytes(std::string_view(buf, static_cast<size_t>(n)));
+        }
+        m_running.store(false);
+    });
+    return true;
 #endif
 }
 
@@ -151,79 +312,160 @@ void TerminalWidget::stop() {
         CloseHandle(m_impl->hThread);
         m_impl->hThread = INVALID_HANDLE_VALUE;
     }
+#else
+    m_running.store(false);
+    if (m_impl->masterFd >= 0) {
+        close(m_impl->masterFd);
+        m_impl->masterFd = -1;
+    }
+    if (m_readThread.joinable()) {
+        m_readThread.join();
+    }
+    if (m_impl->childPid > 0) {
+        kill(m_impl->childPid, SIGTERM);
+        waitpid(m_impl->childPid, nullptr, 0);
+        m_impl->childPid = -1;
+    }
 #endif
+}
+
+void TerminalWidget::feedBytes(std::string_view bytes) {
+    if (bytes.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_vt) {
+            vterm_input_write(m_vt, bytes.data(), bytes.size());
+        }
+    }
+    m_dirty.store(true);
+}
+
+std::string TerminalWidget::readRowText(int row) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_screen || row < 0 || row >= m_rows) {
+        return {};
+    }
+
+    std::string line;
+    VTermScreenCell cell{};
+    for (int col = 0; col < m_cols; ++col) {
+        if (!vterm_screen_get_cell(m_screen, VTermPos{row, col}, &cell)) {
+            continue;
+        }
+        if (cell.chars[0] == 0) {
+            line.push_back(' ');
+        } else {
+            for (int i = 0; i < VTERM_MAX_CHARS_PER_CELL && cell.chars[i] != 0; ++i) {
+                encodeUtf8(cell.chars[i], line);
+            }
+        }
+    }
+    while (!line.empty() && line.back() == ' ') {
+        line.pop_back();
+    }
+    return line;
+}
+
+VTermPos TerminalWidget::cursorPos() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_cursorPos;
 }
 
 bool TerminalWidget::consumeDirty() {
     return m_dirty.exchange(false);
 }
 
-void TerminalWidget::appendOutput(const std::string& chunk) {
-    std::lock_guard<std::mutex> lock(m_mutex);
-    for (size_t i = 0; i < chunk.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(chunk[i]);
-        if (m_inOsc) {
-            if (c == 0x07) {
-                m_inOsc = false;
-            } else if (c == 0x1B && i + 1 < chunk.size() && chunk[i + 1] == '\\') {
-                m_inOsc = false;
-                ++i;
-            }
-            continue;
-        }
-        if (m_inEscape) {
-            if (c == ']') {
-                m_inOsc = true;
-                m_inEscape = false;
-            } else if ((c >= '@' && c <= '~') && c != '[') {
-                m_inEscape = false;
-            }
-            continue;
-        }
-        if (c == 0x1B) {
-            m_inEscape = true;
-            continue;
-        }
-        if (c == '\r') {
-            m_partialLine.clear();
-            continue;
-        }
-        if (c == '\n') {
-            m_lines.push_back(std::move(m_partialLine));
-            m_partialLine.clear();
-            while (m_lines.size() > 500) {
-                m_lines.pop_front();
-            }
-            m_scrollOffset = 0;
-            continue;
-        }
-        if (c == '\b') {
-            if (!m_partialLine.empty()) {
-                m_partialLine.pop_back();
-            }
-            continue;
-        }
-        if (c >= 32 || c == '\t') {
-            m_partialLine.push_back(static_cast<char>(c));
-        }
+void TerminalWidget::onVtOutput(const char* s, size_t len, void* userData) {
+    if (auto* self = static_cast<TerminalWidget*>(userData)) {
+        self->sendInput(std::string(s, len));
     }
-    m_dirty.store(true);
+}
+
+int TerminalWidget::onDamage(VTermRect /*rect*/, void* userData) {
+    if (auto* self = static_cast<TerminalWidget*>(userData)) {
+        self->m_dirty.store(true);
+    }
+    return 1;
+}
+
+int TerminalWidget::onMoveCursor(VTermPos pos, VTermPos /*oldpos*/, int visible, void* userData) {
+    if (auto* self = static_cast<TerminalWidget*>(userData)) {
+        self->m_cursorPos = pos;
+        self->m_cursorVisible = (visible != 0);
+        self->m_dirty.store(true);
+    }
+    return 1;
+}
+
+int TerminalWidget::onSbPushLine(int cols, const VTermScreenCell* cells, void* userData) {
+    auto* self = static_cast<TerminalWidget*>(userData);
+    if (!self || !cells || cols <= 0) {
+        return 0;
+    }
+    ScrollbackLine line;
+    line.reserve(static_cast<size_t>(cols));
+    for (int i = 0; i < cols; ++i) {
+        ScrollbackCell c{};
+        std::memcpy(c.chars, cells[i].chars, sizeof(c.chars));
+        c.width = cells[i].width;
+        c.fg = cells[i].fg;
+        c.bg = cells[i].bg;
+        line.push_back(c);
+    }
+    self->m_scrollback.push_back(std::move(line));
+    while (self->m_scrollback.size() > 1000) {
+        self->m_scrollback.pop_front();
+    }
+    return 1;
+}
+
+int TerminalWidget::onSbPopLine(int cols, VTermScreenCell* cells, void* userData) {
+    auto* self = static_cast<TerminalWidget*>(userData);
+    if (!self || self->m_scrollback.empty() || !cells) {
+        return 0;
+    }
+    const auto& line = self->m_scrollback.back();
+    const int n = std::min(cols, static_cast<int>(line.size()));
+    for (int i = 0; i < n; ++i) {
+        std::memcpy(cells[i].chars, line[i].chars, sizeof(cells[i].chars));
+        cells[i].width = static_cast<char>(line[i].width);
+        cells[i].fg = line[i].fg;
+        cells[i].bg = line[i].bg;
+    }
+    self->m_scrollback.pop_back();
+    return 1;
+}
+
+int TerminalWidget::onResize(int rows, int cols, void* userData) {
+    if (auto* self = static_cast<TerminalWidget*>(userData)) {
+        self->m_rows = rows;
+        self->m_cols = cols;
+        self->m_dirty.store(true);
+    }
+    return 1;
 }
 
 void TerminalWidget::sendInput(const std::string& bytes) {
+    if (bytes.empty()) {
+        return;
+    }
 #ifdef _WIN32
-    if (!m_running.load() || m_impl->hPipeInWrite == INVALID_HANDLE_VALUE || bytes.empty()) {
+    if (!m_running.load() || m_impl->hPipeInWrite == INVALID_HANDLE_VALUE) {
         return;
     }
     DWORD written = 0;
     WriteFile(m_impl->hPipeInWrite, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
 #else
-    (void)bytes;
+    if (!m_running.load() || m_impl->masterFd < 0) {
+        return;
+    }
+    (void)write(m_impl->masterFd, bytes.data(), bytes.size());
 #endif
 }
 
 void TerminalWidget::updatePtySize(int cols, int rows) {
-#ifdef _WIN32
     cols = std::clamp(cols, 20, 400);
     rows = std::clamp(rows, 4, 200);
     if (cols == m_cols && rows == m_rows) {
@@ -231,13 +473,21 @@ void TerminalWidget::updatePtySize(int cols, int rows) {
     }
     m_cols = cols;
     m_rows = rows;
+    if (m_vt) {
+        vterm_set_size(m_vt, m_rows, m_cols);
+    }
+#ifdef _WIN32
     if (m_impl->hPC) {
         COORD size{static_cast<SHORT>(m_cols), static_cast<SHORT>(m_rows)};
         ResizePseudoConsole(m_impl->hPC, size);
     }
 #else
-    (void)cols;
-    (void)rows;
+    if (m_impl->masterFd >= 0) {
+        struct winsize ws{};
+        ws.ws_col = static_cast<unsigned short>(m_cols);
+        ws.ws_row = static_cast<unsigned short>(m_rows);
+        ioctl(m_impl->masterFd, TIOCSWINSZ, &ws);
+    }
 #endif
 }
 
@@ -280,37 +530,82 @@ void TerminalWidget::handlePaint(RPainter* painter, float width, float height) {
     const float padX = 10.0f;
     const float padY = 8.0f;
     const int visCols = std::max(20, static_cast<int>((width - padX * 2.0f) / charW));
-    const int visRows = std::max(2, static_cast<int>((height - padY * 2.0f) / lineH));
+    const int visRows = std::max(4, static_cast<int>((height - padY * 2.0f) / lineH));
+
+    std::lock_guard<std::mutex> lock(m_mutex);
     updatePtySize(visCols, visRows);
 
     // Helheim abyssal terminal surface
-    Rdraw_rect(painter, 0.0f, 0.0f, width, height, 0.0f, 0.045f, 0.055f, 0.075f, 0.96f);
+    Rdraw_rect(painter, 0.0f, 0.0f, width, height, 0.0f, 0.043f, 0.055f, 0.075f, 0.96f);
     Rdraw_line(painter, 0.0f, 0.5f, width, 0.5f, 1.0f, 0.20f, 0.35f, 0.45f, 0.50f);
     Rdraw_push_clip_rect(painter, 0.0f, 0.0f, width, height);
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    const int totalLines = static_cast<int>(m_lines.size()) + 1;
-    const int maxScroll = std::max(0, totalLines - visRows);
+    const int maxScroll = static_cast<int>(m_scrollback.size());
     m_scrollOffset = std::clamp(m_scrollOffset, 0, maxScroll);
 
-    const int endIdx = std::max(0, totalLines - m_scrollOffset);
-    const int startIdx = std::max(0, endIdx - visRows);
+    VTermScreenCell cell{};
+    std::string glyph;
+    glyph.reserve(8);
 
-    float y = padY;
-    for (int idx = startIdx; idx < endIdx; ++idx) {
-        const std::string& line = (idx < static_cast<int>(m_lines.size())) ? m_lines[idx] : m_partialLine;
-        if (!line.empty()) {
-            Rdraw_text(painter, m_font, fontSize, padX, y, line.c_str(), 0.78f, 0.88f, 0.95f, 1.0f);
-        }
-        if (idx == totalLines - 1 && Rwidget_is_focused(m_widget)) {
-            float cursorW = 0.0f;
-            float cursorH = 0.0f;
-            if (!m_partialLine.empty()) {
-                Rfont_measure_text(m_font, fontSize, m_partialLine.c_str(), &cursorW, &cursorH);
+    for (int row = 0; row < visRows; ++row) {
+        const float y = padY + static_cast<float>(row) * lineH;
+        const int sbIndex = static_cast<int>(m_scrollback.size()) - m_scrollOffset + row;
+
+        for (int col = 0; col < visCols; ++col) {
+            VTermColor fg{};
+            VTermColor bg{};
+            uint32_t firstChar = 0;
+            bool reverse = false;
+
+            if (m_scrollOffset > 0 && sbIndex >= 0 && sbIndex < static_cast<int>(m_scrollback.size())) {
+                const auto& sbLine = m_scrollback[static_cast<size_t>(sbIndex)];
+                if (col < static_cast<int>(sbLine.size())) {
+                    firstChar = sbLine[static_cast<size_t>(col)].chars[0];
+                    fg = sbLine[static_cast<size_t>(col)].fg;
+                    bg = sbLine[static_cast<size_t>(col)].bg;
+                } else {
+                    continue;
+                }
+            } else {
+                const int screenRow = row - (m_scrollOffset > 0 ? m_scrollOffset : 0);
+                if (screenRow < 0 || screenRow >= m_rows || !m_screen) {
+                    continue;
+                }
+                if (!vterm_screen_get_cell(m_screen, VTermPos{screenRow, col}, &cell)) {
+                    continue;
+                }
+                firstChar = cell.chars[0];
+                fg = cell.fg;
+                bg = cell.bg;
+                reverse = (cell.attrs.reverse != 0);
             }
-            Rdraw_rect(painter, padX + cursorW, y, charW, lineH, 1.0f, 0.40f, 0.80f, 0.95f, 0.75f);
+
+            if (reverse) {
+                std::swap(fg, bg);
+            }
+
+            float br = 0.0f, bgC = 0.0f, bb = 0.0f;
+            resolveColor(m_screen, bg, br, bgC, bb);
+            if (reverse || std::abs(br - 0.043f) > 0.02f || std::abs(bgC - 0.055f) > 0.02f || std::abs(bb - 0.075f) > 0.02f) {
+                Rdraw_rect(painter, padX + static_cast<float>(col) * charW, y, charW, lineH,
+                           0.0f, br, bgC, bb, 1.0f);
+            }
+
+            if (firstChar != 0 && firstChar != ' ') {
+                float fr = 0.8f, fgC = 0.88f, fb = 0.95f;
+                resolveColor(m_screen, fg, fr, fgC, fb);
+                glyph.clear();
+                encodeUtf8(firstChar, glyph);
+                Rdraw_text(painter, m_font, fontSize, padX + static_cast<float>(col) * charW, y,
+                           glyph.c_str(), fr, fgC, fb, 1.0f);
+            }
         }
-        y += lineH;
+    }
+
+    if (m_scrollOffset == 0 && m_cursorVisible && Rwidget_is_focused(m_widget)) {
+        const float cx = padX + static_cast<float>(m_cursorPos.col) * charW;
+        const float cy = padY + static_cast<float>(m_cursorPos.row) * lineH;
+        Rdraw_rect(painter, cx, cy, charW, lineH, 1.0f, 0.40f, 0.80f, 0.95f, 0.72f);
     }
 
     Rdraw_pop_clip_rect(painter);
@@ -331,52 +626,37 @@ int TerminalWidget::handleEvent(const REvent* event) {
     }
 
     case R_EVENT_KEY_DOWN: {
-        if (event->modifiers & R_MOD_CTRL) {
-            if (event->key >= R_KEY_A && event->key <= R_KEY_Z) {
-                char ctrlChar = static_cast<char>(1 + (event->key - R_KEY_A));
-                sendInput(std::string(1, ctrlChar));
-                return R_TRUE;
-            }
-        }
-        switch (event->key) {
-        case R_KEY_ENTER:
-        case R_KEY_KP_ENTER:
-            sendInput("\r");
-            return R_TRUE;
-        case R_KEY_BACKSPACE:
-            sendInput("\b");
-            return R_TRUE;
-        case R_KEY_TAB:
-            sendInput("\t");
-            return R_TRUE;
-        case R_KEY_ESCAPE:
-            sendInput("\x1b");
-            return R_TRUE;
-        case R_KEY_UP:
-            sendInput("\x1b[A");
-            return R_TRUE;
-        case R_KEY_DOWN:
-            sendInput("\x1b[B");
-            return R_TRUE;
-        case R_KEY_RIGHT:
-            sendInput("\x1b[C");
-            return R_TRUE;
-        case R_KEY_LEFT:
-            sendInput("\x1b[D");
-            return R_TRUE;
-        default:
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_vt) {
             return R_FALSE;
         }
+        const VTermModifier mods = mapVtModifiers(event->modifiers);
+        const VTermKey vtKey = mapVtKey(event->key);
+        if (vtKey != VTERM_KEY_NONE) {
+            m_scrollOffset = 0;
+            vterm_keyboard_key(m_vt, vtKey, mods);
+            return R_TRUE;
+        }
+        if ((event->modifiers & R_MOD_CTRL) && event->key >= R_KEY_A && event->key <= R_KEY_Z) {
+            m_scrollOffset = 0;
+            const uint32_t ch = static_cast<uint32_t>('a' + (event->key - R_KEY_A));
+            vterm_keyboard_unichar(m_vt, ch, mods);
+            return R_TRUE;
+        }
+        return R_FALSE;
     }
 
     case R_EVENT_TEXT: {
         if (event->codepoint < 32 || (event->modifiers & (R_MOD_CTRL | R_MOD_ALT))) {
             return R_FALSE;
         }
-        if (event->codepoint < 0x80) {
-            sendInput(std::string(1, static_cast<char>(event->codepoint)));
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_vt) {
+            m_scrollOffset = 0;
+            vterm_keyboard_unichar(m_vt, event->codepoint, VTERM_MOD_NONE);
+            return R_TRUE;
         }
-        return R_TRUE;
+        return R_FALSE;
     }
 
     default:

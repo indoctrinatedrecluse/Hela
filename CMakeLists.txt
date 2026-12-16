@@ -95,6 +95,27 @@ FetchContent_Declare(
     GIT_SHALLOW TRUE
 )
 
+FetchContent_Declare(
+    libvterm
+    GIT_REPOSITORY https://github.com/neovim/libvterm.git
+    GIT_TAG nvim
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    lua
+    GIT_REPOSITORY https://github.com/lua/lua.git
+    GIT_TAG v5.4.7
+    GIT_SHALLOW TRUE
+)
+
+FetchContent_Declare(
+    sol2
+    GIT_REPOSITORY https://github.com/ThePhD/sol2.git
+    GIT_TAG v3.3.1
+    GIT_SHALLOW TRUE
+)
+
 set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
 set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(JSON_BuildTests OFF CACHE INTERNAL "")
@@ -155,6 +176,44 @@ target_include_directories(tree_sitter_cpp
 )
 target_link_libraries(tree_sitter_cpp PUBLIC tree_sitter)
 
+# libvterm (C99 VT100/xterm terminal emulator)
+FetchContent_GetProperties(libvterm)
+if(NOT libvterm_POPULATED)
+    FetchContent_Populate(libvterm)
+endif()
+file(GLOB VTERM_SOURCES "${libvterm_SOURCE_DIR}/src/*.c")
+add_library(vterm STATIC ${VTERM_SOURCES})
+target_include_directories(vterm
+    PUBLIC
+        ${libvterm_SOURCE_DIR}/include
+    PRIVATE
+        ${libvterm_SOURCE_DIR}/src
+)
+if(MSVC)
+    target_compile_options(vterm PRIVATE /W0 /D_CRT_SECURE_NO_WARNINGS)
+endif()
+
+# Lua 5.4.7 (C library) + sol2 (C++20 bindings)
+FetchContent_GetProperties(lua)
+if(NOT lua_POPULATED)
+    FetchContent_Populate(lua)
+endif()
+file(GLOB LUA_SOURCES "${lua_SOURCE_DIR}/*.c")
+list(FILTER LUA_SOURCES EXCLUDE REGEX ".*/(lua|luac|onelua)\\.c$")
+add_library(lua STATIC ${LUA_SOURCES})
+target_include_directories(lua PUBLIC ${lua_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(lua PRIVATE /W0 /D_CRT_SECURE_NO_WARNINGS)
+endif()
+
+FetchContent_GetProperties(sol2)
+if(NOT sol2_POPULATED)
+    FetchContent_Populate(sol2)
+endif()
+add_library(sol2_headers INTERFACE)
+target_include_directories(sol2_headers INTERFACE ${sol2_SOURCE_DIR}/include)
+target_link_libraries(sol2_headers INTERFACE lua)
+
 if(HELA_BUILD_TESTS)
     FetchContent_Declare(
         Catch2
@@ -177,6 +236,8 @@ add_library(hela_core STATIC
     src/git/git_service.cpp
     src/lsp/json_rpc.cpp
     src/lsp/lsp_transport.cpp
+    src/script/lua_host.cpp
+    src/script/raven_script_host.cpp
     src/search/fuzzy_matcher.cpp
     src/syntax/tree_sitter_session.cpp
     src/terminal/terminal_widget.cpp
@@ -204,6 +265,9 @@ target_link_libraries(hela_core
         efsw-static
         tree_sitter
         tree_sitter_cpp
+        vterm
+        lua
+        sol2_headers
 )
 
 if(MSVC)

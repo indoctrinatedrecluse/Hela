@@ -5,9 +5,11 @@
 #include "git/git_service.hpp"
 #include "lsp/json_rpc.hpp"
 #include "lsp/lsp_transport.hpp"
+#include "script/lua_host.hpp"
 #include "search/fuzzy_matcher.hpp"
 #include "syntax/tree_sitter_session.hpp"
 
+#include <vterm.h>
 #include <zep/buffer.h>
 #include <zep/display.h>
 #include <zep/editor.h>
@@ -119,4 +121,48 @@ TEST_CASE("Zep headless editor initializes buffer with ZepDisplayNull", "[zep]")
     REQUIRE(buf != nullptr);
     REQUIRE(buf->GetName() == "test.cpp");
     REQUIRE(editor.GetActiveBuffer() == buf);
+}
+
+TEST_CASE("libvterm processes ANSI CSI cursor and SGR color sequences", "[terminal]") {
+    VTerm* vt = vterm_new(10, 40);
+    vterm_set_utf8(vt, 1);
+    VTermScreen* screen = vterm_obtain_screen(vt);
+    vterm_screen_reset(screen, 1);
+
+    const std::string seq = "\x1b[2;4H\x1b[36mHelheim\x1b[0m";
+    vterm_input_write(vt, seq.data(), seq.size());
+
+    VTermScreenCell cell{};
+    REQUIRE(vterm_screen_get_cell(screen, VTermPos{1, 3}, &cell) != 0);
+    REQUIRE(cell.chars[0] == static_cast<uint32_t>('H'));
+    REQUIRE(vterm_screen_get_cell(screen, VTermPos{1, 9}, &cell) != 0);
+    REQUIRE(cell.chars[0] == static_cast<uint32_t>('m'));
+
+    vterm_free(vt);
+}
+
+TEST_CASE("LuaHost registers and invokes editor commands via sol2", "[script]") {
+    hela::script::LuaHost lua;
+    std::string buffer = "hello";
+    std::string opened;
+
+    lua.setEditorHooks({
+        [&](const std::string& p) { opened = p; },
+        [&]() { return buffer; },
+        [&](const std::string& t) { buffer = t; },
+        []() { return std::string("VIM"); }
+    });
+
+    const bool ok = lua.runString(R"lua(
+        hela.register_command("shout", "Uppercase buffer", function()
+            local txt = hela.buffer_text()
+            hela.set_buffer_text(string.upper(txt))
+            hela.open_file("helheim.txt")
+        end)
+    )lua");
+    REQUIRE(ok);
+    REQUIRE(lua.commands().size() == 1);
+    REQUIRE(lua.invokeCommand("shout"));
+    REQUIRE(buffer == "HELLO");
+    REQUIRE(opened == "helheim.txt");
 }

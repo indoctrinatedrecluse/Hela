@@ -15,6 +15,10 @@ class ZepRavenBridge;
 namespace terminal {
 class TerminalWidget;
 }
+namespace script {
+class LuaHost;
+class RavenScriptHost;
+}
 namespace ui {
 class CommandPalette;
 class ParticleOverlay;
@@ -49,6 +53,7 @@ private:
     void toggleTerminal();
     void toggleParticles();
     void toggleEditorMode();
+    void reloadPlugins();
     void openCommandPalette();
     void openAbout();
     void setWorkspaceDirectory(const std::filesystem::path& dir);
@@ -70,6 +75,8 @@ private:
 
     std::unique_ptr<ZepRavenBridge> m_bridge;
     std::unique_ptr<terminal::TerminalWidget> m_terminal;
+    std::unique_ptr<script::LuaHost> m_lua;
+    std::unique_ptr<script::RavenScriptHost> m_ravenScript;
     std::unique_ptr<ui::ParticleOverlay> m_particles;
     std::unique_ptr<ui::CommandPalette> m_palette;
 };

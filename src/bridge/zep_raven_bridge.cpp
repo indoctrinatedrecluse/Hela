@@ -357,6 +357,32 @@ std::filesystem::path ZepRavenBridge::activeFilePath() {
     return {};
 }
 
+std::string ZepRavenBridge::activeBufferText() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_editor) {
+        if (auto* buf = m_editor->GetActiveBuffer()) {
+            const auto& gap = buf->GetWorkingBuffer();
+            return std::string(gap.begin(), gap.end());
+        }
+    }
+    return {};
+}
+
+void ZepRavenBridge::setActiveBufferText(const std::string& text) {
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_editor) {
+            if (auto* buf = m_editor->GetActiveBuffer()) {
+                buf->SetText(text);
+                m_editor->RequestRefresh();
+            }
+        }
+    }
+    if (m_widget != R_INVALID_ID) {
+        Rwidget_invalidate(m_widget);
+    }
+}
+
 void ZepRavenBridge::tick() {
     bool needsRedraw = false;
     {
