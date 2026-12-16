@@ -3,6 +3,7 @@
 #include "core/logger.hpp"
 #include "script/lua_host.hpp"
 #include "script/raven_script_host.hpp"
+#include "search/project_search.hpp"
 #include "terminal/terminal_widget.hpp"
 #include "ui/about_dialog.hpp"
 #include "ui/command_palette.hpp"
@@ -12,6 +13,8 @@
 
 #include <filesystem>
 #include <vector>
+
+extern "C" const TSLanguage* tree_sitter_cpp();
 
 namespace hela {
 
@@ -128,6 +131,9 @@ bool HelaApp::init() {
     Rwidget_add_child(rootOverlay, m_particles->widget());
 
     m_palette = std::make_unique<ui::CommandPalette>(m_window);
+    m_workspaceIndex.setRoot(m_workspaceDir);
+    m_treeSitter.setLanguage(tree_sitter_cpp());
+    m_lsp.start("clangd", m_workspaceDir);
 
     // Scripting hosts: Lua 5.4 + sol2 (editor plugins) and Raven Script (UI actions)
     m_lua = std::make_unique<script::LuaHost>();
@@ -362,29 +368,16 @@ void HelaApp::openCommandPalette() {
         }
     }
 
-    // Index workspace files (shallow/bounded) for dynamic quick-open
-    std::error_code ec;
-    size_t indexed = 0;
-    for (auto it = std::filesystem::recursive_directory_iterator(
-             m_workspaceDir, std::filesystem::directory_options::skip_permission_denied, ec);
-         it != std::filesystem::recursive_directory_iterator() && indexed < 250;
-         it.increment(ec)) {
-        const auto& p = it->path();
-        const std::string name = p.filename().string();
-        if (it->is_directory(ec)) {
-            if (name == ".git" || name == "build" || name == "third_party") {
-                it.disable_recursion_pending();
+    // Index workspace files via live efsw-backed WorkspaceIndex
+    for (const auto& item : m_workspaceIndex.query("", 250)) {
+        const auto p = item.fullPath;
+        entries.push_back({item.filename, "File", item.relativePath, [this, p]() {
+            m_bridge->openFile(p);
+            if (m_lsp.isRunning()) {
+                m_lsp.didOpen(lsp::LspClient::pathToUri(p), "cpp", m_bridge->activeBufferText());
             }
-            continue;
-        }
-        if (it->is_regular_file(ec)) {
-            const auto rel = std::filesystem::relative(p, m_workspaceDir, ec).string();
-            entries.push_back({name, "File", rel, [this, p]() {
-                m_bridge->openFile(p);
-                updateStatusBar();
-            }});
-            ++indexed;
-        }
+            updateStatusBar();
+        }});
     }
 
     m_palette->open(std::move(entries));
@@ -399,6 +392,7 @@ void HelaApp::setWorkspaceDirectory(const std::filesystem::path& dir) {
         return;
     }
     m_workspaceDir = dir;
+    m_workspaceIndex.setRoot(m_workspaceDir);
     if (m_fileBrowser != R_INVALID_ID) {
         Rfile_browser_set_directory(m_fileBrowser, m_workspaceDir.string().c_str());
     }
@@ -412,7 +406,30 @@ void HelaApp::updateStatusBar() {
     std::string status = m_bridge->activeBufferSummary();
     if (auto branch = m_git.currentBranch(m_workspaceDir)) {
         status += "  |  git:" + *branch;
+        if (auto st = m_git.status(m_workspaceDir)) {
+            if (st->modified > 0 || st->untracked > 0 || st->added > 0) {
+                status += " (~" + std::to_string(st->modified) +
+                          " +" + std::to_string(st->added) +
+                          " ?" + std::to_string(st->untracked) + ")";
+            }
+        }
     }
+
+    const auto activePath = m_bridge->activeFilePath();
+    if (!activePath.empty() && (activePath.extension() == ".cpp" || activePath.extension() == ".hpp" ||
+                                activePath.extension() == ".h" || activePath.extension() == ".c")) {
+        const std::string text = m_bridge->activeBufferText();
+        if (m_treeSitter.parse(text)) {
+            const auto folds = m_treeSitter.extractFoldRanges();
+            status += "  |  AST folds:" + std::to_string(folds.size());
+        }
+        if (m_lsp.isRunning()) {
+            const auto diags = m_lsp.diagnosticsForUri(lsp::LspClient::pathToUri(activePath));
+            status += "  |  LSP diags:" + std::to_string(diags.size());
+        }
+    }
+
+    status += "  |  files:" + std::to_string(m_workspaceIndex.fileCount());
     status += "  |  " + m_workspaceDir.filename().string();
     Rlabel_set_text(m_statusLabel, status.c_str());
 }
@@ -442,6 +459,7 @@ void HelaApp::shutdown() {
         return;
     }
 
+    m_lsp.stop();
     if (m_terminal) {
         m_terminal->stop();
     }

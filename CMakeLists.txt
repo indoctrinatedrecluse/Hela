@@ -235,10 +235,13 @@ add_library(hela_core STATIC
     src/core/logger.cpp
     src/git/git_service.cpp
     src/lsp/json_rpc.cpp
+    src/lsp/lsp_client.cpp
     src/lsp/lsp_transport.cpp
     src/script/lua_host.cpp
     src/script/raven_script_host.cpp
     src/search/fuzzy_matcher.cpp
+    src/search/project_search.cpp
+    src/search/workspace_index.cpp
     src/syntax/tree_sitter_session.cpp
     src/terminal/terminal_widget.cpp
     src/ui/about_dialog.cpp
@@ -305,6 +308,10 @@ if(HELA_BUILD_TESTS)
         PRIVATE
             hela_core
             Catch2::Catch2WithMain
+    )
+    target_compile_definitions(hela_tests
+        PRIVATE
+            HELA_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     )
     if(MSVC)
         target_compile_options(hela_tests PRIVATE /W4 /utf-8)

@@ -4,9 +4,12 @@
 #include "core/logger.hpp"
 #include "git/git_service.hpp"
 #include "lsp/json_rpc.hpp"
+#include "lsp/lsp_client.hpp"
 #include "lsp/lsp_transport.hpp"
 #include "script/lua_host.hpp"
 #include "search/fuzzy_matcher.hpp"
+#include "search/project_search.hpp"
+#include "search/workspace_index.hpp"
 #include "syntax/tree_sitter_session.hpp"
 
 #include <vterm.h>
@@ -84,23 +87,94 @@ TEST_CASE("LspTransport executes async tasks on Asio worker thread", "[lsp]") {
     REQUIRE_FALSE(transport.isRunning());
 }
 
-TEST_CASE("TreeSitterSession parses C++ source with tree-sitter-cpp", "[syntax]") {
+TEST_CASE("TreeSitterSession parses C++ source, fold ranges, and breadcrumbs", "[syntax]") {
     hela::syntax::TreeSitterSession session;
     REQUIRE(session.setLanguage(tree_sitter_cpp()));
     REQUIRE(session.hasLanguage());
-    REQUIRE(session.parse("int main() { return 0; }"));
+
+    const std::string code =
+        "namespace helheim {\n"
+        "class Fenrir {\n"
+        "public:\n"
+        "    int howl() {\n"
+        "        return 1;\n"
+        "    }\n"
+        "};\n"
+        "}\n";
+
+    REQUIRE(session.parse(code));
     REQUIRE(session.tree() != nullptr);
 
     TSNode root = ts_tree_root_node(session.tree());
     REQUIRE(std::string_view(ts_node_type(root)) == "translation_unit");
     REQUIRE_FALSE(ts_node_has_error(root));
+
+    const auto folds = session.extractFoldRanges();
+    REQUIRE(folds.size() >= 3);
+
+    const auto crumbs = session.breadcrumbsAt(4, 10, code);
+    REQUIRE(crumbs.size() == 3);
+    REQUIRE(crumbs[0] == "helheim");
+    REQUIRE(crumbs[1] == "Fenrir");
+    REQUIRE(crumbs[2] == "howl");
 }
 
-TEST_CASE("GitService discovers current repository branch", "[git]") {
+TEST_CASE("GitService discovers branch, status, and blame on Hela repo", "[git]") {
+    const std::filesystem::path repoRoot(HELA_SOURCE_DIR);
     hela::git::GitService git;
-    const auto branch = git.currentBranch(std::filesystem::current_path());
+    const auto branch = git.currentBranch(repoRoot);
     REQUIRE(branch.has_value());
     REQUIRE_FALSE(branch->empty());
+
+    const auto st = git.status(repoRoot);
+    REQUIRE(st.has_value());
+
+    const auto blame = git.blameLine(
+        repoRoot,
+        repoRoot / "README.md",
+        1);
+    REQUIRE(blame.has_value());
+    REQUIRE_FALSE(blame->commitShort.empty());
+}
+
+TEST_CASE("WorkspaceIndex and ProjectSearch index and search workspace files", "[search]") {
+    const std::filesystem::path repoRoot(HELA_SOURCE_DIR);
+    hela::search::WorkspaceIndex index;
+    index.setRoot(repoRoot);
+    REQUIRE(index.fileCount() > 0);
+
+    const auto hits = index.query("zep_raven_bridge", 5);
+    REQUIRE_FALSE(hits.empty());
+    REQUIRE(hits.front().filename.find("zep_raven_bridge") != std::string::npos);
+
+    const auto matches = hela::search::searchProject(
+        repoRoot / "src", "ZepRavenBridge", false, 20);
+    REQUIRE_FALSE(matches.empty());
+}
+
+TEST_CASE("LspClient parses publishDiagnostics notifications", "[lsp]") {
+    hela::lsp::LspClient client;
+    const nlohmann::json diagNotif = {
+        {"jsonrpc", "2.0"},
+        {"method", "textDocument/publishDiagnostics"},
+        {"params", {
+            {"uri", "file:///D:/Projects/Hela/src/main.cpp"},
+            {"diagnostics", nlohmann::json::array({
+                {
+                    {"range", {{"start", {{"line", 2}, {"character", 4}}}}},
+                    {"severity", 1},
+                    {"message", "expected ';'"}
+                }
+            })}
+        }}
+    };
+
+    client.feedIncomingBytes(hela::lsp::frameMessage(diagNotif));
+    const auto diags = client.diagnosticsForUri("file:///D:/Projects/Hela/src/main.cpp");
+    REQUIRE(diags.size() == 1);
+    REQUIRE(diags[0].line == 2);
+    REQUIRE(diags[0].character == 4);
+    REQUIRE(diags[0].message == "expected ';'");
 }
 
 TEST_CASE("FuzzyMatcher scores boundary matches higher than scattered matches", "[search]") {

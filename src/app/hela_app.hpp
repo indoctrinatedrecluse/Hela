@@ -2,6 +2,9 @@
 
 #include "core/config.hpp"
 #include "git/git_service.hpp"
+#include "lsp/lsp_client.hpp"
+#include "search/workspace_index.hpp"
+#include "syntax/tree_sitter_session.hpp"
 
 #include <Raven.h>
 
@@ -66,6 +69,9 @@ private:
     HelaConfig m_config;
     std::filesystem::path m_workspaceDir;
     git::GitService m_git;
+    search::WorkspaceIndex m_workspaceIndex;
+    syntax::TreeSitterSession m_treeSitter;
+    lsp::LspClient m_lsp;
 
     Rid m_window = R_INVALID_ID;
     Rid m_explorerPane = R_INVALID_ID;
