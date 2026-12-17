@@ -36,6 +36,22 @@ void ParticleOverlay::setEnabled(bool enabled) {
     }
 }
 
+void ParticleOverlay::setGilded(bool gilded) {
+    if (m_gilded == gilded) {
+        return;
+    }
+    m_gilded = gilded;
+    // Respawn the field so the gilded palette and higher density apply immediately.
+    m_particles.clear();
+    m_mist.clear();
+    m_sparks.clear();
+    m_lastWidth = 0.0f;
+    m_lastHeight = 0.0f;
+    if (m_widget != R_INVALID_ID) {
+        Rwidget_invalidate(m_widget);
+    }
+}
+
 ParticleOverlay::Particle ParticleOverlay::spawnParticle(float width, float height) {
     Particle p;
     if (width <= 0.0f) {
@@ -50,15 +66,15 @@ ParticleOverlay::Particle ParticleOverlay::spawnParticle(float width, float heig
     p.y = randomRange(m_rng, -12.0f, height + 12.0f);
     p.prevX = p.x;
     p.prevY = p.y;
-    p.isEmber = randomRange(m_rng, 0.0f, 1.0f) < 0.24f;
+    p.isEmber = m_gilded ? true : (randomRange(m_rng, 0.0f, 1.0f) < 0.24f);
 
     const float sizeFactor = 0.62f + 0.5f * p.depth;
     if (p.isEmber) {
         p.baseVy = -randomRange(m_rng, 9.0f, 24.0f) * p.depth;
         p.baseVx = randomRange(m_rng, -13.0f, 13.0f) * p.depth;
-        p.radius = randomRange(m_rng, 1.2f, 2.5f) * sizeFactor;
-        p.alpha = randomRange(m_rng, 0.44f, 0.82f);
-        p.hasTrail = p.layer >= 1;
+        p.radius = randomRange(m_rng, 1.2f, 2.5f) * sizeFactor * (m_gilded ? 1.25f : 1.0f);
+        p.alpha = randomRange(m_rng, 0.44f, 0.82f) * (m_gilded ? 1.3f : 1.0f);
+        p.hasTrail = m_gilded || p.layer >= 1;
     } else {
         p.baseVy = randomRange(m_rng, 6.0f, 20.0f) * p.depth;
         p.baseVx = randomRange(m_rng, -8.0f, 8.0f) * p.depth;
@@ -68,7 +84,7 @@ ParticleOverlay::Particle ParticleOverlay::spawnParticle(float width, float heig
     p.vx = p.baseVx;
     p.vy = p.baseVy;
     p.phase = randomRange(m_rng, 0.0f, kTwoPi);
-    p.twinkleSpeed = randomRange(m_rng, 0.6f, 1.9f);
+    p.twinkleSpeed = randomRange(m_rng, 0.6f, 1.9f) * (m_gilded ? 1.7f : 1.0f);
     p.swirlPhase = randomRange(m_rng, 0.0f, kTwoPi);
     return p;
 }
@@ -89,6 +105,13 @@ ParticleOverlay::MistBlob ParticleOverlay::spawnMist(float width, float height) 
     blob.phase = randomRange(m_rng, 0.0f, kTwoPi);
     blob.pulseSpeed = randomRange(m_rng, 0.18f, 0.4f);
     blob.alpha = randomRange(m_rng, 0.03f, 0.065f);
+    if (m_gilded) {
+        const bool goldTint = randomRange(m_rng, 0.0f, 1.0f) < 0.6f;
+        const Rgb c = goldTint ? palette::kGold : palette::kEmber;
+        blob.r = c.r; blob.g = c.g; blob.b = c.b;
+        blob.alpha = randomRange(m_rng, 0.05f, 0.10f);
+        return blob;
+    }
     const int tint = static_cast<int>(randomRange(m_rng, 0.0f, 1.0f) * 5.0f);
     switch (tint) {
     case 0:
@@ -162,7 +185,8 @@ void ParticleOverlay::ensurePopulation(float width, float height) {
     m_lastHeight = height;
 
     const float area = width * height;
-    const int target = std::clamp(static_cast<int>(area / 10500.0f), 60, 170);
+    const int target = std::clamp(static_cast<int>(area / (m_gilded ? 6200.0f : 10500.0f)),
+                                  60, m_gilded ? 280 : 170);
     const size_t wanted = static_cast<size_t>(target);
     if (m_particles.size() > wanted) {
         m_particles.resize(wanted);

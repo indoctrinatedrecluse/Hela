@@ -61,6 +61,13 @@ using FnRedo = ContinuityEngineStatus (*)(ContinuityEngineHandle*, int64_t);
 using FnRedoAlternate = ContinuityEngineStatus (*)(ContinuityEngineHandle*, int64_t);
 using FnSnapshotUtf8 =
     ContinuityEngineStatus (*)(const ContinuityEngineHandle*, ContinuityEngineString*);
+using FnCreateUtf16 =
+    ContinuityEngineStatus (*)(uint16_t, const uint16_t*, size_t, uint64_t, ContinuityEngineHandle**);
+using FnInsertUtf16 =
+    ContinuityEngineStatus (*)(ContinuityEngineHandle*, const uint16_t*, size_t, int64_t);
+using FnSnapshotUtf16 =
+    ContinuityEngineStatus (*)(const ContinuityEngineHandle*, ContinuityEngineUtf16String*);
+using FnUtf16StringFree = ContinuityEngineStatus (*)(ContinuityEngineUtf16String);
 using FnRevision = ContinuityEngineStatus (*)(const ContinuityEngineHandle*, uint64_t*);
 using FnCarets =
     ContinuityEngineStatus (*)(const ContinuityEngineHandle*, ContinuityEnginePosition**, size_t*);
@@ -88,6 +95,10 @@ struct EngineLibrary {
     FnRedo redo = nullptr;
     FnRedoAlternate redoAlternate = nullptr;
     FnSnapshotUtf8 snapshotUtf8 = nullptr;
+    FnCreateUtf16 createUtf16 = nullptr;
+    FnInsertUtf16 insertUtf16 = nullptr;
+    FnSnapshotUtf16 snapshotUtf16 = nullptr;
+    FnUtf16StringFree utf16StringFree = nullptr;
     FnRevision revision = nullptr;
     FnCarets carets = nullptr;
     FnDeltasSince deltasSince = nullptr;
@@ -235,6 +246,17 @@ EngineLibrary& engineLibrary() {
             assign("continuity_engine_carets_free", loaded.caretsFree);
             assign("continuity_engine_deltas_free", loaded.deltasFree);
             assign("continuity_engine_last_error_utf8", loaded.lastErrorUtf8);
+
+            // Optional CAP_UTF16 symbols: resolved directly (not via `resolve`) so an SDK
+            // lacking them still loads; utf16Supported() gates the UTF-16 mirroring path.
+            loaded.createUtf16 = reinterpret_cast<FnCreateUtf16>(
+                resolveSymbol(handle, "continuity_engine_create_utf16"));
+            loaded.insertUtf16 = reinterpret_cast<FnInsertUtf16>(
+                resolveSymbol(handle, "continuity_engine_insert_utf16"));
+            loaded.snapshotUtf16 = reinterpret_cast<FnSnapshotUtf16>(
+                resolveSymbol(handle, "continuity_engine_snapshot_utf16"));
+            loaded.utf16StringFree = reinterpret_cast<FnUtf16StringFree>(
+                resolveSymbol(handle, "continuity_engine_utf16_string_free"));
 
             if (!missing.empty()) {
                 std::string message = "library '" + candidate + "' is missing: ";
@@ -395,6 +417,66 @@ std::optional<std::string> ContinuityEngine::text() const {
     }
     library.stringFree(snapshot);
     return result;
+}
+
+bool ContinuityEngine::utf16Supported() {
+    auto& library = engineLibrary();
+    return library.available && library.createUtf16 && library.insertUtf16 &&
+           library.snapshotUtf16 && library.utf16StringFree;
+}
+
+std::optional<std::u16string> ContinuityEngine::snapshotUtf16() const {
+    auto& library = engineLibrary();
+    if (!m_handle || !library.available || !library.snapshotUtf16 || !library.utf16StringFree) {
+        return std::nullopt;
+    }
+    ContinuityEngineUtf16String snapshot{};
+    if (library.snapshotUtf16(m_handle, &snapshot) != CONTINUITY_ENGINE_OK) {
+        return std::nullopt;
+    }
+    std::u16string result;
+    if (snapshot.data && snapshot.len > 0) {
+        result.assign(reinterpret_cast<const char16_t*>(snapshot.data), snapshot.len);
+    }
+    library.utf16StringFree(snapshot);
+    return result;
+}
+
+bool ContinuityEngine::openUtf16(const std::u16string& initialText, uint64_t revision,
+                                 std::string* outError) {
+    close();
+    auto& library = engineLibrary();
+    if (!library.available || !library.createUtf16) {
+        if (outError) {
+            *outError = "continuity_engine_create_utf16 unavailable";
+        }
+        return false;
+    }
+    ContinuityEngineHandle* handle = nullptr;
+    const auto status = library.createUtf16(
+        CONTINUITY_ENGINE_ABI_MAJOR,
+        reinterpret_cast<const uint16_t*>(initialText.data()),
+        initialText.size(), revision, &handle);
+    if (status != CONTINUITY_ENGINE_OK || !handle) {
+        if (outError) {
+            *outError = lastError();
+        }
+        return false;
+    }
+    m_handle = handle;
+    if (m_callback) {
+        library.setChangeCallback(m_handle, &helaContinuityChangeTrampoline, this);
+    }
+    return true;
+}
+
+bool ContinuityEngine::insertUtf16(const std::u16string& text, int64_t timestampMs) {
+    auto& library = engineLibrary();
+    if (!m_handle || !library.available || !library.insertUtf16) {
+        return false;
+    }
+    return library.insertUtf16(m_handle, reinterpret_cast<const uint16_t*>(text.data()),
+                               text.size(), timestampMs) == CONTINUITY_ENGINE_OK;
 }
 
 std::optional<uint64_t> ContinuityEngine::revision() const {

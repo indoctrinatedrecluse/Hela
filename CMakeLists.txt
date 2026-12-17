@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Hela
-    VERSION 0.1.2
+    VERSION 0.2.0
     DESCRIPTION "Hela - Norse-mythos-themed feature-heavy native text editor"
     LANGUAGES C CXX
 )
@@ -335,9 +335,12 @@ add_library(hela_core STATIC
     src/ui/pane_splitter.cpp
     src/ui/pantheon_data.cpp
     src/ui/pantheon_dialog.cpp
+    src/ui/backdrop_layer.cpp
     src/ui/particle_overlay.cpp
     src/ui/problems_panel.cpp
     src/ui/theme.cpp
+    src/ui/update_dialog.cpp
+    src/update/update_service.cpp
 )
 
 target_include_directories(hela_core
@@ -365,8 +368,10 @@ target_link_libraries(hela_core
         sol2_headers
         ${CMAKE_DL_LIBS}
 )
+target_compile_definitions(hela_core PUBLIC HELA_VERSION_STRING="${PROJECT_VERSION}")
+
 if(WIN32)
-    target_link_libraries(hela_core PUBLIC winhttp crypt32 advapi32)
+    target_link_libraries(hela_core PUBLIC winhttp crypt32 advapi32 shell32)
 endif()
 
 if(HELA_ENABLE_CONTINUITY AND HELA_CONTINUITY_DLL AND EXISTS "${HELA_CONTINUITY_DLL}")
@@ -388,8 +393,11 @@ if(WIN32)
         assets/hela.rc
     )
     set_target_properties(hela PROPERTIES
-        WIN32_EXECUTABLE FALSE
+        WIN32_EXECUTABLE TRUE
     )
+    # Keep the portable main() entry point while linking the GUI subsystem, so no
+    # console/terminal window is allocated when Hela (or the updater it launches) starts.
+    target_link_options(hela PRIVATE "/ENTRY:mainCRTStartup")
 else()
     add_executable(hela
         src/main.cpp

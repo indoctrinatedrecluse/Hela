@@ -63,6 +63,15 @@ public:
     bool isOpen() const { return m_handle != nullptr; }
 
     std::optional<std::string> text() const;
+
+    /// UTF-16 mirroring path (CONTINUITY_ENGINE_CAP_UTF16). These ABI symbols are
+    /// optional; utf16Supported() reports whether the loaded library exports them.
+    static bool utf16Supported();
+    bool openUtf16(const std::u16string& initialText, uint64_t revision = 0,
+                   std::string* outError = nullptr);
+    bool insertUtf16(const std::u16string& text, int64_t timestampMs);
+    std::optional<std::u16string> snapshotUtf16() const;
+
     std::optional<uint64_t> revision() const;
     bool setCarets(const std::vector<EngineCaret>& carets);
     std::optional<std::vector<EngineCaret>> carets() const;

@@ -49,6 +49,12 @@ struct ContinuityStatus {
     // deltas_since activity feed.
     uint64_t deltaCount = 0;
     std::vector<ContinuityDelta> recentDeltas;
+    // UTF-16 mirror-verification path (CAP_UTF16): snapshot_utf16 read back after each
+    // patch must decode to the same text as the authoritative UTF-8 mirror.
+    uint64_t utf16Checks = 0;
+    uint64_t utf16Mismatches = 0;
+    // Per-revision diff gutter: 1-based buffer lines touched by recent engine deltas.
+    std::vector<uint32_t> changedLines;
     // Multi-cursor mirroring.
     size_t caretCount = 0;
     // Branching undo/redo timeline depth (engine revisions we can step back/forward to).
@@ -141,6 +147,10 @@ private:
     /// Record the engine deltas produced since `sinceRevision` into the activity feed and
     /// cross-check the change callback revision against the engine revision (hardening).
     void observeEngineActivity(uint64_t sinceRevision, uint64_t expectedRevision);
+    /// CAP_UTF16 hardening: decode snapshot_utf16 and confirm it matches the UTF-8 mirror.
+    void verifyUtf16Mirror(const std::string& expectedText);
+    /// Map recent engine deltas to 1-based buffer line numbers for the diff gutter.
+    std::vector<uint32_t> computeChangedLines() const;
     /// Step the branching undo history and adopt the resulting text; `forward` selects redo.
     std::optional<std::string> stepHistory(bool forward, bool alternate);
     bool checkpointInternal(int64_t timestampMs);
@@ -181,6 +191,9 @@ private:
     // deltas_since activity feed (bounded ring of the most recent engine deltas).
     uint64_t m_deltaCount = 0;
     std::vector<ContinuityDelta> m_recentDeltas;
+    // UTF-16 mirror-verification counters.
+    uint64_t m_utf16Checks = 0;
+    uint64_t m_utf16Mismatches = 0;
     // Multi-cursor mirroring: number of carets pushed on the last sync.
     size_t m_caretCount = 0;
     // Branching undo/redo timeline depth tracked across history steps.

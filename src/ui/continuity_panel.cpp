@@ -167,6 +167,12 @@ void ContinuityPanel::refresh() {
             noteLine += "  \xe2\x80\xa2  carets **" + std::to_string(st.caretCount) + "**";
         }
         noteLine += "  \xe2\x80\xa2  deltas **" + std::to_string(st.deltaCount) + "**";
+        if (st.capUtf16) {
+            noteLine += "  \xe2\x80\xa2  utf16 mirror **" + std::to_string(st.utf16Checks) + "**";
+            if (st.utf16Mismatches > 0) {
+                noteLine += " (" + std::to_string(st.utf16Mismatches) + " mismatch)";
+            }
+        }
         if (st.capBranchingUndo) {
             noteLine += "  \xe2\x80\xa2  undo **" + std::to_string(st.undoSteps) +
                         "** / redo **" + std::to_string(st.redoSteps) + "**";
@@ -184,6 +190,19 @@ void ContinuityPanel::refresh() {
                             "** pending entries  \xe2\x80\xa2  last checkpoint `" +
                             formatClock(st.lastCheckpointMs) + "`\n\n`" +
                             mdEscape(st.storeDirectory) + "`";
+    if (!st.changedLines.empty()) {
+        std::string gutter = "\n\n**Diff gutter** \xe2\x80\x94 changed lines: ";
+        for (size_t i = 0; i < st.changedLines.size() && i < 12; ++i) {
+            if (i > 0) {
+                gutter += ", ";
+            }
+            gutter += std::to_string(st.changedLines[i]);
+        }
+        if (st.changedLines.size() > 12) {
+            gutter += ", \xe2\x80\xa6";
+        }
+        storeLine += gutter;
+    }
     if (!st.lastError.empty()) {
         storeLine += "\n\n**Last error:** " + mdEscape(st.lastError);
     }

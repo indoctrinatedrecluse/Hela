@@ -65,6 +65,33 @@ HelaConfig HelaConfig::fromTomlString(const std::string& tomlText) {
                 cfg.compilerScanEnabled = *scan;
             }
         }
+
+        if (auto up = tbl["update"].as_table()) {
+            if (auto en = (*up)["enabled"].value<bool>()) {
+                cfg.updateEnabled = *en;
+            }
+            if (auto startup = (*up)["check_on_startup"].value<bool>()) {
+                cfg.updateCheckOnStartup = *startup;
+            }
+            if (auto auto_dl = (*up)["auto_download"].value<bool>()) {
+                cfg.updateAutoDownload = *auto_dl;
+            }
+        }
+
+        if (auto bg = tbl["background"].as_table()) {
+            if (auto m = (*bg)["mode"].value<int64_t>()) {
+                cfg.backgroundMode = static_cast<int>(*m);
+            }
+            if (auto o = (*bg)["opacity"].value<double>()) {
+                cfg.backgroundOpacity = static_cast<float>(*o);
+            }
+            if (auto v = (*bg)["video_path"].value<std::string>()) {
+                cfg.backgroundVideoPath = *v;
+            }
+            if (auto s = (*bg)["still_path"].value<std::string>()) {
+                cfg.backgroundStillPath = *s;
+            }
+        }
     } catch (const toml::parse_error& err) {
         logger()->warn("Failed to parse TOML config: {}", err.description());
     }

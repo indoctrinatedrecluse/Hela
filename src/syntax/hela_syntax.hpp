@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 
+namespace Zep {
+class ZepSyntaxAdorn_RainbowBrackets;
+}
+
 namespace hela::syntax {
 
 /// Zep syntax engine driven by Hela's multi-language lexer and Helheim palette.
@@ -21,6 +25,9 @@ public:
 private:
     const SyntaxProfile* m_profile = nullptr;
     std::vector<SyntaxClass> m_classes;
+    /// Zep's rainbow-brackets adornment: colors matching brackets by nesting depth and
+    /// flags mismatched ones. Kept from the base ZepSyntax and consulted for Bracket runs.
+    std::shared_ptr<Zep::ZepSyntaxAdorn_RainbowBrackets> m_rainbow;
 };
 
 /// Creates a syntax object for a grammar id, or nullptr when no profile exists.

@@ -9,7 +9,7 @@
 [![UI](https://img.shields.io/badge/GUI%20%26%20Renderer-Raven%20(C11%20%2F%20GPU)-8A2BE2?style=for-the-badge&logo=c)](https://github.com/oscar-soirey/Raven)
 [![Notes Journal](https://img.shields.io/badge/Notes%20Journal-Continuity%20(C%20ABI%20v1)-24292F?style=for-the-badge&logo=rust)](https://github.com/jatoran/continuity)
 [![Build](https://img.shields.io/badge/Build-CMake%20%2B%20Ninja-064F8C?style=for-the-badge&logo=cmake)](https://cmake.org/)
-[![Release](https://img.shields.io/badge/Release-v0.1.2-gold?style=for-the-badge)](https://github.com/indoctrinatedrecluse/Hela/releases/tag/v0.1.2)
+[![Release](https://img.shields.io/badge/Release-v0.2.0-gold?style=for-the-badge)](https://github.com/indoctrinatedrecluse/Hela/releases/tag/v0.2.0)
 [![License](https://img.shields.io/badge/License-MPL%202.0-orange?style=for-the-badge)](./LICENSE)
 
 </div>
@@ -26,7 +26,7 @@
 
 Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary targets), while keeping its architecture **cross-platform ready** for Linux and macOS through Zep's portable C++ core and Raven's multi-platform backends.
 
-> **Hela v0.1.2** is the current release; Windows x64 archives are built by the GitHub Actions release workflow on `v*.*.*` tags. For upcoming milestones, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
+> **Hela v0.2.0** is the current release; Windows x64 archives are built by the GitHub Actions release workflow on `v*.*.*` tags. For upcoming milestones, see [ROADMAP.md](./ROADMAP.md). For release history, see [CHANGELOG.md](./CHANGELOG.md).
 
 ---
 
@@ -99,6 +99,7 @@ Hela is **Windows-first** (targeting Win32, Vulkan, and ConPTY as primary target
 - **Editor-First Layout:** Sidebar 20% / editor column 80% horizontally and editor 76% / bottom pane 24% vertically by default. Both splitters enforce that every pane stays within ±30% of its baseline share (plus pixel minimums), applied before layout every frame — including while the OS resizes the window — and window borders are never draggable pane edges. Tabs: `Files / Git / Continuity` on the left; `Terminal / Problems / Notifications / Extensions` in the bottom pane.
 - **Resize Behaviour:** Labels wrap, button rows flow through Raven wrap boxes, containers clip to their bounds, scroll areas scroll via wheel with hidden scrollbars, Zep wraps long lines with its scrollbar hidden, and the terminal recomputes its PTY grid on resize.
 - **Helheim Particles:** Area-scaled layered frost/ember field with parallax depth, twinkling glints, motion trails on rising embers, occasional ember gusts, drifting soft mist nebulas, a slow curl-like wind flow and a gentle pointer swirl/repulsion field. Animated from Raven's frame callback (so it keeps moving during resize loops), hit-test transparent and toggleable from View → Toggle Helheim Particles.
+- **App-Canvas Backdrop (`src/ui/backdrop_layer.*`):** Four switchable moods painted on the bottom layer of the root overlay *behind* the entire IDE shell (not the editor's own text canvas) — **Obsidian Veil** (black canvas + particles), **Obsidian Veil (plain)** (black canvas, no particles), **Cinematic Helheim** (a looping, muted ~10s video played through Raven's built-in Media Foundation `VideoView`, COVER-stretched at a configurable opacity under a readability scrim, no external codec and no sound) and **Gilded Realm** (a thematic still + flashier gold/amber particles via `ParticleOverlay::setGilded`). Every backdrop widget is hit-test transparent so it never steals focus or clicks; the Zep editor surface alpha drops (`ZepRavenBridge::setEditorBackdropAlpha`) only while a video/still is showing so overlaid text stays legible, and a missing/undecodable asset or unsupported media backend degrades gracefully to the obsidian base with a status note. Cycle from the status-bar **Canvas** button, View → Cycle App-Canvas Backdrop, the Command Palette, or the `hela.cycle_background` Raven Script action. **Configuration (`hela.toml`):** `[background]` accepts `mode` (`0`–`3`, default `0`), `opacity` (default `0.35`), `video_path` (default `assets/backgrounds/helheim-loop.mp4`) and `still_path` (default `assets/backgrounds/helheim-still.png`). Google Flow generation prompts and exact asset placement are in [`assets/backgrounds/README.md`](./assets/backgrounds/README.md).
 
 ### Theme, UI Polish & Pantheon
 - **Helheim Theme (`src/ui/theme.*`):** Embedded Raven theme (`Look="RavenDark"`) with obsidian panels, frost-tinted text, gold accent, status colors, syntax palette, button/checkbox styles and per-class label typography (`hero`, `title`, `section`, `eyebrow`, `muted`, etc.). Zep's editor theme mirrors the same palette (background, line numbers, cursor, syntax, search highlight colors).

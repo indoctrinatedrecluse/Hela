@@ -767,6 +767,23 @@ void ZepRavenBridge::setActiveBufferText(const std::string& text) {
     }
 }
 
+void ZepRavenBridge::setEditorBackdropAlpha(float alpha) {
+    if (alpha < 0.0f) {
+        alpha = 0.0f;
+    }
+    if (alpha > 1.0f) {
+        alpha = 1.0f;
+    }
+    if (m_editorBackdropAlpha == alpha) {
+        return;
+    }
+    m_editorBackdropAlpha = alpha;
+    configureTheme();
+    if (m_widget != R_INVALID_ID) {
+        Rwidget_invalidate(m_widget);
+    }
+}
+
 void ZepRavenBridge::configureTheme() {
     if (!m_editor) {
         return;
@@ -774,8 +791,8 @@ void ZepRavenBridge::configureTheme() {
     using Zep::NVec4f;
     using Zep::ThemeColor;
     Zep::ZepTheme& theme = m_editor->GetTheme();
-    theme.SetColor(ThemeColor::Background, NVec4f(0.027f, 0.043f, 0.071f, 1.0f));
-    theme.SetColor(ThemeColor::LineNumberBackground, NVec4f(0.031f, 0.055f, 0.086f, 1.0f));
+    theme.SetColor(ThemeColor::Background, NVec4f(0.027f, 0.043f, 0.071f, m_editorBackdropAlpha));
+    theme.SetColor(ThemeColor::LineNumberBackground, NVec4f(0.031f, 0.055f, 0.086f, m_editorBackdropAlpha));
     theme.SetColor(ThemeColor::Text, NVec4f(0.906f, 0.937f, 0.980f, 1.0f));
     theme.SetColor(ThemeColor::Normal, NVec4f(0.906f, 0.937f, 0.980f, 1.0f));
     theme.SetColor(ThemeColor::TextDim, NVec4f(0.431f, 0.506f, 0.608f, 1.0f));

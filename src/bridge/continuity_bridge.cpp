@@ -39,6 +39,8 @@ bool ContinuityBridge::init() {
     m_callbackAnomalies = 0;
     m_deltaCount = 0;
     m_recentDeltas.clear();
+    m_utf16Checks = 0;
+    m_utf16Mismatches = 0;
     m_caretCount = 0;
     m_undoSteps = 0;
     m_redoSteps = 0;
@@ -218,6 +220,8 @@ void ContinuityBridge::sync(const std::string& noteName, const std::string& text
         // New ABI use: read back the engine deltas for this revision range as an activity
         // feed, and cross-check the change callback against the engine revision.
         observeEngineActivity(revisionBeforePatch, m_revision);
+        // CAP_UTF16 hardening: confirm the UTF-16 snapshot decodes to the same mirror.
+        verifyUtf16Mirror(text);
         // A fresh edit invalidates any redo branch we had stepped back into.
         m_redoSteps = 0;
         ++m_undoSteps;
@@ -401,6 +405,74 @@ void ContinuityBridge::observeEngineActivity(uint64_t sinceRevision, uint64_t ex
     }
 }
 
+void ContinuityBridge::verifyUtf16Mirror(const std::string& expectedText) {
+    if (!m_capUtf16 || !continuity::ContinuityEngine::utf16Supported() || !m_engine.isOpen()) {
+        return;
+    }
+    const auto wide = m_engine.snapshotUtf16();
+    if (!wide) {
+        return;
+    }
+    ++m_utf16Checks;
+    // Decode the UTF-16 snapshot (handling surrogate pairs) to UTF-8 and compare.
+    std::string decoded;
+    decoded.reserve(expectedText.size());
+    const std::u16string& u = *wide;
+    for (size_t i = 0; i < u.size(); ++i) {
+        uint32_t cp = u[i];
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < u.size() &&
+            u[i + 1] >= 0xDC00u && u[i + 1] <= 0xDFFFu) {
+            cp = 0x10000u + ((cp - 0xD800u) << 10) + (u[i + 1] - 0xDC00u);
+            ++i;
+        }
+        if (cp < 0x80u) {
+            decoded.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            decoded.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            decoded.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            decoded.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            decoded.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            decoded.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            decoded.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            decoded.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    if (decoded != expectedText) {
+        ++m_utf16Mismatches;
+        logger()->warn("Continuity: UTF-16 mirror diverged from the UTF-8 snapshot");
+    }
+}
+
+std::vector<uint32_t> ContinuityBridge::computeChangedLines() const {
+    std::vector<uint32_t> lines;
+    if (m_recentDeltas.empty()) {
+        return lines;
+    }
+    // Line-start byte offsets of the mirrored text; delta.at indexes into it.
+    std::vector<size_t> lineStarts;
+    lineStarts.push_back(0);
+    for (size_t i = 0; i < m_syncedText.size(); ++i) {
+        if (m_syncedText[i] == '\n') {
+            lineStarts.push_back(i + 1);
+        }
+    }
+    for (const auto& delta : m_recentDeltas) {
+        const size_t offset = std::min(delta.at, m_syncedText.size());
+        const auto it = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
+        const size_t index = (it == lineStarts.begin())
+                                 ? 0
+                                 : static_cast<size_t>(std::distance(lineStarts.begin(), it) - 1);
+        lines.push_back(static_cast<uint32_t>(index + 1)); // 1-based for the gutter readout
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    return lines;
+}
+
 std::optional<std::string> ContinuityBridge::stepHistory(bool forward, bool alternate) {
     if (!m_config.continuityEnabled || !m_engineAvailable || !m_noteActive || !m_engine.isOpen()) {
         return std::nullopt;
@@ -564,6 +636,9 @@ ContinuityStatus ContinuityBridge::status() const {
     snapshot.callbackAnomalies = m_callbackAnomalies;
     snapshot.deltaCount = m_deltaCount;
     snapshot.recentDeltas = m_recentDeltas;
+    snapshot.utf16Checks = m_utf16Checks;
+    snapshot.utf16Mismatches = m_utf16Mismatches;
+    snapshot.changedLines = computeChangedLines();
     snapshot.caretCount = m_caretCount;
     snapshot.undoSteps = m_undoSteps;
     snapshot.redoSteps = m_redoSteps;

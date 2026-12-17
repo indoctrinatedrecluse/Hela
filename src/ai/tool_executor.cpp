@@ -315,7 +315,7 @@ std::string webSearch(const std::string& query, std::string& error) {
     const std::wstring host(parts.lpszHostName, parts.dwHostNameLength);
     const std::wstring path(parts.lpszUrlPath, parts.dwUrlPathLength);
     const std::wstring extra(parts.lpszExtraInfo, parts.dwExtraInfoLength);
-    HINTERNET session = WinHttpOpen(L"Hela/0.1.2", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    HINTERNET session = WinHttpOpen(L"Hela/0.2.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                     WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     HINTERNET connection = session ? WinHttpConnect(session, host.c_str(), parts.nPort, 0) : nullptr;
     HINTERNET request = connection ? WinHttpOpenRequest(

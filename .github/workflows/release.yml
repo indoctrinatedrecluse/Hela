@@ -35,9 +35,17 @@ jobs:
             Copy-Item "build/windows-ninja/continuity_engine.dll" $Stage
           }
           Copy-Item "README.md", "CHANGELOG.md", "LICENSE" $Stage
+          if (Test-Path "assets/backgrounds") {
+            New-Item -ItemType Directory -Path "$Stage/assets/backgrounds" -Force | Out-Null
+            Copy-Item "assets/backgrounds/helheim-loop.mp4", "assets/backgrounds/helheim-still.png" "$Stage/assets/backgrounds" -ErrorAction SilentlyContinue
+          }
           Compress-Archive -Path "$Stage/*" -DestinationPath "dist/hela-$Version-windows-x64.zip" -Force
           $Hash = (Get-FileHash "dist/hela-$Version-windows-x64.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$Hash  hela-$Version-windows-x64.zip" | Set-Content "dist/hela-$Version-windows-x64.zip.sha256"
+
+      - name: Build themed installer
+        shell: powershell
+        run: ./installer/build-installer.ps1 -Version "${{ github.ref_name }}"
 
       - name: Publish GitHub Release
         shell: powershell
@@ -46,8 +54,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $Version = "${{ github.ref_name }}"
-          gh release create $Version `
-            "dist/hela-$Version-windows-x64.zip" `
-            "dist/hela-$Version-windows-x64.zip.sha256" `
+          $Artifacts = @(
+            "dist/hela-$Version-windows-x64.zip",
+            "dist/hela-$Version-windows-x64.zip.sha256"
+          )
+          $Setup = Get-ChildItem "dist/*-setup.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($Setup) { $Artifacts += $Setup.FullName }
+          gh release create $Version @Artifacts `
             --title "Hela $Version" `
             --generate-notes

@@ -5,6 +5,7 @@
 #include "ai/chat_store.hpp"
 #include "core/logger.hpp"
 #include "core/notifications.hpp"
+#include "core/version.hpp"
 #include "editor/snippet_engine.hpp"
 #include "extensions/compiler_detector.hpp"
 #include "extensions/extension_manager.hpp"
@@ -27,9 +28,12 @@
 #include "ui/pane_splitter.hpp"
 #include "ui/pantheon_dialog.hpp"
 #include "ui/particle_overlay.hpp"
+#include "ui/backdrop_layer.hpp"
 #include "ui/problems_panel.hpp"
 #include "ui/theme.hpp"
 #include "ui/ui_utils.hpp"
+#include "ui/update_dialog.hpp"
+#include "update/update_service.hpp"
 
 #include <Raven.h>
 
@@ -108,6 +112,9 @@ bool HelaApp::init() {
     m_extensions = std::make_unique<ext::ExtensionManager>();
     m_extensions->init(m_config, m_workspaceDir);
 
+    // Start every session with a fresh notification journal: it auto-clears on startup
+    // and logs anew from here (the journal is in-memory, so nothing stale carries over).
+    notifications().clear();
     Rerror_set_callback(&HelaApp::onRavenError);
     Rinit(R_BACKEND_VULKAN);
     ui::applyHelaTheme();
@@ -123,8 +130,17 @@ bool HelaApp::init() {
         logger()->warn("AI settings could not be loaded: {}", aiSettingsError);
     }
 
-    // Root overlay: layer 0 = IDE shell, layer 1 = ambient Helheim particle canvas
+    // Root overlay: layer 0 = app-canvas backdrop, layer 1 = IDE shell, layer 2 = particles
     Rid rootOverlay = Rwidget_create(R_WIDGET_OVERLAY);
+
+    // The backdrop is the FIRST (bottom) child, painted behind the whole shell. Every one
+    // of its widgets is hit-test transparent, so it can never steal focus or clicks.
+    m_backdrop = std::make_unique<ui::BackdropLayer>(m_window);
+    m_backdrop->setVideoPath(m_config.backgroundVideoPath);
+    m_backdrop->setStillPath(m_config.backgroundStillPath);
+    m_backdrop->setOpacity(m_config.backgroundOpacity);
+    Rwidget_add_child(rootOverlay, m_backdrop->widget());
+
     Rid rootVBox = Rwidget_create(R_WIDGET_VBOX);
     Rwidget_set_clipping(rootVBox, R_TRUE);
     Rwidget_add_child(rootOverlay, rootVBox);
@@ -314,11 +330,32 @@ bool HelaApp::init() {
     Rslot_set_valign(m_statusLabel, R_VALIGN_CENTER);
     Rwidget_add_child(statusRow, m_statusLabel);
 
+    // Notification-center bell: clicking it expands a flyout listing every journal entry
+    // with clear-all / clear-misses / per-entry dismiss. The label beside it is the badge.
+    m_notifyBell = ui::makeIconButton("bell", "");
+    Rwidget_set_tooltip(m_notifyBell, "Notification center");
+    Rbutton_set_style(m_notifyBell, R_BUTTON_FLAT);
+    Rslot_set_valign(m_notifyBell, R_VALIGN_CENTER);
+    Rbutton_set_clicked_callback(m_notifyBell, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->toggleNotificationCenter();
+    }, this);
+    Rwidget_add_child(statusRow, m_notifyBell);
+
     m_notifyLabel = Rlabel_create("");
     Rlabel_set_color(m_notifyLabel, ui::palette::kGold.r, ui::palette::kGold.g,
                      ui::palette::kGold.b, 1.0f);
     Rslot_set_valign(m_notifyLabel, R_VALIGN_CENTER);
     Rwidget_add_child(statusRow, m_notifyLabel);
+
+    // App-canvas backdrop switcher (cycles the four moods). Sits in the status bar so it
+    // is always reachable and never overlaps the editor canvas.
+    m_backdropButton = ui::makeIconButton("image", "Canvas");
+    Rwidget_set_tooltip(m_backdropButton, "Cycle the app-canvas backdrop mood");
+    Rslot_set_valign(m_backdropButton, R_VALIGN_CENTER);
+    Rbutton_set_clicked_callback(m_backdropButton, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->cycleBackground();
+    }, this);
+    Rwidget_add_child(statusRow, m_backdropButton);
 
     // Ambient particle overlay across the entire app canvas
     m_particles = std::make_unique<ui::ParticleOverlay>(m_window);
@@ -329,6 +366,8 @@ bool HelaApp::init() {
     m_completion = std::make_unique<ui::CompletionDialog>(m_window);
     m_findReplace = std::make_unique<ui::FindReplaceDialog>(*m_bridge);
     m_gotoLine = std::make_unique<ui::GotoLineDialog>(*m_bridge);
+    m_updater = std::make_unique<update::UpdateService>();
+    m_updateDialog = std::make_unique<ui::UpdateDialog>(*m_updater);
     m_bridge->setShortcutHandler([this](uint32_t key, uint32_t modifiers) {
         return handleGlobalShortcut(key, modifiers);
     });
@@ -422,6 +461,7 @@ bool HelaApp::init() {
         {"hela.toggle_explorer", [this]() { toggleExplorer(); }},
         {"hela.toggle_terminal", [this]() { toggleTerminal(); }},
         {"hela.toggle_particles", [this]() { toggleParticles(); }},
+        {"hela.cycle_background", [this]() { cycleBackground(); }},
         {"hela.open_palette", [this]() { openCommandPalette(); }},
         {"hela.continuity_checkpoint", [this]() { checkpointContinuity(); }},
         {"hela.continuity_restore", [this]() { restoreRecoveredNote(); }},
@@ -433,6 +473,7 @@ bool HelaApp::init() {
         {"hela.show_problems", [this]() { showProblemsPanel(); }},
         {"hela.show_notifications", [this]() { showNotificationsPanel(); }},
         {"hela.show_extensions", [this]() { showExtensionsPanel(); }},
+        {"hela.check_updates", [this]() { openUpdateDialog(); }},
     });
     reloadPlugins();
 
@@ -443,6 +484,12 @@ bool HelaApp::init() {
     updateStatusBar();
     updateNotificationStatus();
     refreshProblems(true);
+    applyBackgroundMode();
+
+    // Auto-updater: optionally consult the release feed once the shell is live.
+    if (m_config.updateEnabled && m_config.updateCheckOnStartup && m_updater) {
+        m_updater->checkForUpdate();
+    }
 
     m_initialized = true;
     return true;
@@ -535,6 +582,11 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
     Rid particlesItem = Rmenu_add_item(viewMenu, "Toggle Helheim Particles");
     Rmenu_item_set_clicked_callback(particlesItem, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->toggleParticles();
+    }, this);
+
+    Rid backdropItem = Rmenu_add_item(viewMenu, "Cycle App-Canvas Backdrop");
+    Rmenu_item_set_clicked_callback(backdropItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->cycleBackground();
     }, this);
 
     Rmenu_add_separator(viewMenu);
@@ -711,6 +763,12 @@ void HelaApp::buildMenuBar(Rid rootVBox) {
     Rid aboutItem = Rmenu_add_item(helpMenu, "About Hela");
     Rmenu_item_set_clicked_callback(aboutItem, [](Rid, void* ud) {
         static_cast<HelaApp*>(ud)->openAbout();
+    }, this);
+
+    Rmenu_add_separator(helpMenu);
+    Rid updateItem = Rmenu_add_item(helpMenu, "Check for Updates...");
+    Rmenu_item_set_clicked_callback(updateItem, [](Rid, void* ud) {
+        static_cast<HelaApp*>(ud)->openUpdateDialog();
     }, this);
 }
 
@@ -902,6 +960,56 @@ void HelaApp::toggleParticles() {
     }
 }
 
+void HelaApp::cycleBackground() {
+    m_backgroundMode = (m_backgroundMode + 1) % ui::kBackdropModeCount;
+    m_config.backgroundMode = m_backgroundMode;
+    applyBackgroundMode();
+    if (m_backdrop) {
+        notifications().post(
+            NotificationSeverity::Info, "App Canvas",
+            ui::backdropModeName(static_cast<ui::BackdropMode>(m_backgroundMode)),
+            m_backdrop->statusSummary());
+    }
+    updateStatusBar();
+}
+
+void HelaApp::applyBackgroundMode() {
+    if (!m_backdrop) {
+        return;
+    }
+    int clamped = m_config.backgroundMode;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    if (clamped > ui::kBackdropModeCount - 1) {
+        clamped = ui::kBackdropModeCount - 1;
+    }
+    m_backgroundMode = clamped;
+    const auto mode = static_cast<ui::BackdropMode>(m_backgroundMode);
+    m_backdrop->setMode(mode);
+
+    // Particles: on for the classic Obsidian Veil and the Gilded Realm (flashier
+    // gold/amber), off for the plain canvas and the cinematic loop.
+    const bool particlesOn = (mode == ui::BackdropMode::ObsidianParticles ||
+                              mode == ui::BackdropMode::Thematic);
+    if (m_particles) {
+        m_particles->setGilded(mode == ui::BackdropMode::Thematic);
+        m_particles->setEnabled(particlesOn);
+    }
+
+    // Reveal the backdrop through the editor only when a video/still is actually showing;
+    // keep the editor fully opaque for the classic obsidian moods so text stays crisp.
+    const bool translucent = m_backdrop->mediaActive() &&
+                             (mode == ui::BackdropMode::Cinematic ||
+                              mode == ui::BackdropMode::Thematic);
+    if (m_bridge) {
+        m_bridge->setEditorBackdropAlpha(translucent ? 0.55f : 1.0f);
+    }
+    if (m_backdropButton != R_INVALID_ID) {
+        Rwidget_set_tooltip(m_backdropButton, ui::backdropModeName(mode));
+    }
+}
+
 void HelaApp::toggleEditorMode() {
     if (m_bridge) {
         m_bridge->toggleMode();
@@ -933,6 +1041,7 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Toggle File Explorer", "View", "Ctrl+B", [this]() { toggleExplorer(); }});
     entries.push_back({"Toggle Terminal", "View", "Ctrl+`", [this]() { toggleTerminal(); }});
     entries.push_back({"Toggle Helheim Particles", "View", "Ambient FX", [this]() { toggleParticles(); }});
+    entries.push_back({"Cycle App-Canvas Backdrop", "View", "Obsidian / Cinematic / Gilded", [this]() { cycleBackground(); }});
     entries.push_back({"AI Chat: Show Panel", "View", "BYOK workspace assistant", [this]() { showAIChatPanel(); }});
     entries.push_back({"AI Chat: Provider Keys...", "Tools", "API keys and model discovery", [this]() { showAIProviderSettings(); }});
     entries.push_back({"Antigravity: Show Panel", "View", "Google Antigravity ACP client", [this]() { showAntigravityPanel(); }});
@@ -967,6 +1076,7 @@ void HelaApp::openCommandPalette() {
     entries.push_back({"Extensions: Rescan Compilers", "Extensions", "Detect toolchains", [this]() { rescanCompilers(); }});
     entries.push_back({"Pantheon of the Nine Realms", "Help", "Norse cosmology, realms & deities", [this]() { openPantheon(); }});
     entries.push_back({"About Hela", "Help", "Author, Links & MPL-2.0", [this]() { openAbout(); }});
+    entries.push_back({"Check for Updates...", "Help", "Auto-updater: summon the newest release", [this]() { openUpdateDialog(); }});
 
     if (m_lua) {
         for (const auto& cmd : m_lua->commands()) {
@@ -990,6 +1100,22 @@ void HelaApp::openCommandPalette() {
 
 void HelaApp::openAbout() {
     ui::showAboutDialog(m_window);
+}
+
+void HelaApp::openUpdateDialog() {
+    if (!m_updater || !m_updateDialog) {
+        return;
+    }
+    if (!m_config.updateEnabled) {
+        notifications().post(NotificationSeverity::Info, "Updater",
+                             "Auto-update is disabled in hela.toml",
+                             "Set [update] enabled = true to re-enable release checks.");
+        return;
+    }
+    m_updateDialog->open(m_window);
+    if (m_updater->snapshot().state == update::UpdateState::Idle) {
+        m_updater->checkForUpdate();
+    }
 }
 
 void HelaApp::openPantheon() {
@@ -1413,10 +1539,25 @@ void HelaApp::updateStatusBar() {
 }
 
 void HelaApp::updateNotificationStatus() {
+    const NotificationCounts counts = notifications().counts();
+
+    // Tint the bell by the worst severity present so the count is readable at a glance.
+    if (m_notifyBell != R_INVALID_ID) {
+        if (counts.crash + counts.error > 0) {
+            Rwidget_set_color(m_notifyBell, R_COLOR_TEXT, 0.98f, 0.48f, 0.44f, 1.0f);
+        } else if (counts.missing > 0) {
+            Rwidget_set_color(m_notifyBell, R_COLOR_TEXT, 0.58f, 0.86f, 0.99f, 1.0f);
+        } else if (counts.total > 0) {
+            Rwidget_set_color(m_notifyBell, R_COLOR_TEXT, 0.98f, 0.80f, 0.42f, 1.0f);
+        } else {
+            Rwidget_set_color(m_notifyBell, R_COLOR_TEXT, ui::palette::kTextMuted.r,
+                              ui::palette::kTextMuted.g, ui::palette::kTextMuted.b, 1.0f);
+        }
+    }
+
     if (m_notifyLabel == R_INVALID_ID) {
         return;
     }
-    const NotificationCounts counts = notifications().counts();
     if (counts.total == 0) {
         Rlabel_set_text(m_notifyLabel, "");
         return;
@@ -1448,6 +1589,49 @@ void HelaApp::updateNotificationStatus() {
     } else {
         Rlabel_set_color(m_notifyLabel, 0.98f, 0.80f, 0.42f, 1.0f);
     }
+}
+
+void HelaApp::toggleNotificationCenter() {
+    if (m_notifyPopup != R_INVALID_ID && Rpopup_is_open(m_notifyPopup)) {
+        Rpopup_close(m_notifyPopup, 0);
+        return;
+    }
+    ensureNotificationPopup();
+    if (m_notifyPopup == R_INVALID_ID) {
+        return;
+    }
+    notifications().markAllSeen();
+    if (m_notifyPopupPanel) {
+        m_notifyPopupPanel->refresh();
+    }
+    updateNotificationStatus();
+
+    // Anchor the flyout above the bell, right-aligned to it; Raven nudges it back inside
+    // the window when it would overflow.
+    float bx = 0.0f;
+    float by = 0.0f;
+    float bw = 0.0f;
+    float bh = 0.0f;
+    Rwidget_get_rect(m_notifyBell, &bx, &by, &bw, &bh);
+    const float popupWidth = 460.0f;
+    const float popupHeight = 560.0f;
+    const float x = bx + bw - popupWidth;
+    const float y = by - popupHeight - 6.0f;
+    Rpopup_open(m_window, m_notifyPopup, x, y, nullptr, nullptr);
+}
+
+void HelaApp::ensureNotificationPopup() {
+    if (m_notifyPopup != R_INVALID_ID) {
+        return;
+    }
+    Rid card = ui::makeRaisedCard(12.0f);
+    Rwidget_set_size(card, 460.0f, 560.0f);
+    m_notifyPopupPanel = std::make_unique<ui::NotificationsPanel>([this]() {
+        updateNotificationStatus();
+    });
+    Rslot_set_fill(m_notifyPopupPanel->widget(), 1.0f);
+    Rwidget_add_child(card, m_notifyPopupPanel->widget());
+    m_notifyPopup = card;
 }
 
 void HelaApp::refreshProblems(bool force) {
@@ -1648,6 +1832,9 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
     if (m_particles) {
         m_particles->tick();
     }
+    if (m_backdrop) {
+        m_backdrop->tick();
+    }
     if (m_bridge) {
         m_bridge->tick();
     }
@@ -1695,6 +1882,9 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
         if (m_notificationsPanel) {
             m_notificationsPanel->refresh();
         }
+        if (m_notifyPopupPanel) {
+            m_notifyPopupPanel->refresh();
+        }
         updateNotificationStatus();
     }
 
@@ -1709,6 +1899,9 @@ void HelaApp::frameTick(double /*deltaSeconds*/) {
     }
     if (m_antigravityPanel) {
         m_antigravityPanel->tick();
+    }
+    if (m_updateDialog) {
+        m_updateDialog->tick();
     }
 
     ++m_frameCounter;
@@ -1750,6 +1943,8 @@ void HelaApp::shutdown() {
     if (m_terminal) {
         m_terminal->stop();
     }
+    m_updateDialog.reset();
+    m_updater.reset();
     m_palette.reset();
     m_completion.reset();
     m_findReplace.reset();
@@ -1759,6 +1954,14 @@ void HelaApp::shutdown() {
     m_antigravityPanel.reset();
     m_aiChatPanel.reset();
     m_notificationsPanel.reset();
+    m_notifyPopupPanel.reset();
+    if (m_notifyPopup != R_INVALID_ID) {
+        if (Rpopup_is_open(m_notifyPopup)) {
+            Rpopup_close(m_notifyPopup, 0);
+        }
+        Rwidget_destroy(m_notifyPopup);
+        m_notifyPopup = R_INVALID_ID;
+    }
     m_problemsPanel.reset();
     m_extensionsPanel.reset();
     m_continuityPanel.reset();
@@ -1770,6 +1973,7 @@ void HelaApp::shutdown() {
     m_lastContinuityGeneration = std::numeric_limits<uint64_t>::max();
     m_ravenScript.reset();
     m_lua.reset();
+    m_backdrop.reset();
     m_particles.reset();
     m_terminal.reset();
     m_bridge.reset();

@@ -27,6 +27,11 @@ public:
     void setEnabled(bool enabled);
     bool isEnabled() const { return m_enabled; }
 
+    /// Bias the whole field toward flashier gold/amber embers (Gilded Realm backdrop).
+    /// Respawns the population so the new palette and density take effect at once.
+    void setGilded(bool gilded);
+    bool isGilded() const { return m_gilded; }
+
     /// Advance particle simulation and invalidate overlay if enabled.
     /// Driven from Raven's frame callback so it also animates during OS resize loops.
     void tick();
@@ -92,6 +97,7 @@ private:
     Rid m_widget = R_INVALID_ID;
     Rid m_window = R_INVALID_ID;
     bool m_enabled = true;
+    bool m_gilded = false;
     float m_time = 0.0f;
     float m_lastWidth = 0.0f;
     float m_lastHeight = 0.0f;

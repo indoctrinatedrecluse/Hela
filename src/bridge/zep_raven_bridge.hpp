@@ -61,6 +61,9 @@ public:
     float fontSize() const { return m_fontSize; }
     void adjustFontSize(int steps);
     void resetFontSize();
+    /// Lower the editor surface alpha so an app-canvas backdrop shows through the text
+    /// region (1.0 = fully opaque classic editor). Panels, menus and tabs stay opaque.
+    void setEditorBackdropAlpha(float alpha);
 
     // ---- cursor / navigation ----
     std::pair<int, int> activeCursorLineColumn();
@@ -163,6 +166,7 @@ private:
     int m_tabWidth = 4;
     float m_fontSize = 16.0f;
     float m_defaultFontSize = 16.0f;
+    float m_editorBackdropAlpha = 1.0f;
     std::function<bool(uint32_t key, uint32_t modifiers)> m_shortcutHandler;
     std::function<void()> m_activeBufferChangedHandler;
     std::vector<Zep::ZepBuffer*> m_openBuffers;

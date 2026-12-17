@@ -24,6 +24,19 @@ struct HelaConfig {
     std::string extensionsDirectory = "extensions";
     bool compilerScanEnabled = true;
 
+    // [update] built-in auto-updater (GitHub Releases feed + in-app installer)
+    bool updateEnabled = true;
+    bool updateCheckOnStartup = true;
+    bool updateAutoDownload = false;
+
+    // [background] app-canvas backdrop mood (see hela::ui::BackdropMode)
+    //   0 Obsidian Veil + particles, 1 Obsidian Veil plain, 2 Cinematic video loop,
+    //   3 Gilded Realm still + gold/amber particles
+    int backgroundMode = 0;
+    float backgroundOpacity = 0.35f;
+    std::string backgroundVideoPath = "assets/backgrounds/helheim-loop.mp4";
+    std::string backgroundStillPath = "assets/backgrounds/helheim-still.png";
+
     /// Parse configuration from a TOML string. Missing keys retain defaults.
     static HelaConfig fromTomlString(const std::string& tomlText);
 
