@@ -64,11 +64,11 @@ void AiChatPanel::build() {
     Rslot_set_valign(title, R_VALIGN_CENTER);
     Rwidget_add_child(header, title);
 
-    Rid newChat = makeIconButton("plus", "New chat");
+    Rid newChat = makeIconButton("add", "New chat");
     Rbutton_set_clicked_callback(newChat, &AiChatPanel::onButtonClicked, this);
     m_bindings.push_back({newChat, Action::NewChat, 0, true});
     Rwidget_add_child(header, newChat);
-    Rid history = makeIconButton("history", "History");
+    Rid history = makeIconButton("clock", "History");
     Rbutton_set_clicked_callback(history, &AiChatPanel::onButtonClicked, this);
     m_bindings.push_back({history, Action::History, 0, true});
     Rwidget_add_child(header, history);
@@ -120,7 +120,7 @@ void AiChatPanel::build() {
     Rwidget_set_min_size(m_input, 0.0f, 76.0f);
     Rslot_set_fill(m_input, 1.0f);
     Rwidget_add_child(inputRow, m_input);
-    Rid sendButton = makeIconButton("send", "Send");
+    Rid sendButton = makeIconButton("arrow-right", "Send");
     Rbutton_set_style(sendButton, R_BUTTON_PRIMARY);
     Rbutton_set_clicked_callback(sendButton, &AiChatPanel::onButtonClicked, this);
     m_bindings.push_back({sendButton, Action::Send, 0, true});

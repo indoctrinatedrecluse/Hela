@@ -4,6 +4,9 @@ All notable changes to **Hela** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.2.1] - 2026-12-17
+- Fixed invalid Raven icon names that raised `Ricon_get: no icon is named ...` (`R_ERROR_INVALID_VALUE`) errors at startup and when opening the updater: replaced the nonexistent `plus`/`history`/`send` icons in the AI Chat and Antigravity panels with the shipped `add`/`clock`/`arrow-right`, and `refresh-cw`/`scroll-text`/`zap` in the Update dialog with `refresh`/`file`/`play`. Audited every `makeIcon`/`makeIconButton`/`makeSectionHeader`/`Ricon_get` call site against Raven's embedded icon set so no invalid name remains.
+
 ## [v0.2.0] - 2026-12-17
 - Status-bar notification center: the bottom-bar error indicator is now a **bell icon** button that tints by worst severity (ember for errors/crashes, frost for missing tools, gold for warnings, muted when clear) and opens a Raven popup flyout anchored above it, reusing the full `NotificationsPanel` — journal summary, case-insensitive filter, **Clear** (all), **Clear Misses**, per-entry **dismiss**, severity pill, source, `xN` repeats badge and timestamp for every entry, live-refreshed each frame from the notification generation. Opening the center marks entries seen; the popup is non-blocking and closes on click-outside or Escape. The journal now **auto-clears on every startup** (`notifications().clear()` before the Raven error callback is installed) so each session logs anew, making any busy/per-frame error source immediately visible with its exact text, source and repeat count.
 - Backdrop coverage fix: the app-canvas `BackdropLayer` children (obsidian base, still image, video loop, readability scrim) now set `Rslot_set_fill(..., 1.0f)` so they stretch to cover the whole window on the bottom overlay layer instead of measuring to their content size (a zero-size base and a 320×180 video), which previously left the canvas visually unchanged.

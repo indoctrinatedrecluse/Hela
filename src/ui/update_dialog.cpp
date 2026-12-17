@@ -45,7 +45,7 @@ void UpdateDialog::open(Rid window) {
     Rpanel_set_spacing(hero, 14.0f);
     Rwidget_add_child(vbox, hero);
 
-    Rid emblem = makeIcon("refresh-cw", 40.0f);
+    Rid emblem = makeIcon("refresh", 40.0f);
     Rslot_set_valign(emblem, R_VALIGN_CENTER);
     Rwidget_add_child(hero, emblem);
 
@@ -75,7 +75,7 @@ void UpdateDialog::open(Rid window) {
     Rid notesVBox = Rwidget_create(R_WIDGET_VBOX);
     Rpanel_set_spacing(notesVBox, 6.0f);
     Rwidget_add_child(notesCard, notesVBox);
-    Rwidget_add_child(notesVBox, makeSectionHeader("scroll-text", "Release Notes"));
+    Rwidget_add_child(notesVBox, makeSectionHeader("file", "Release Notes"));
     Rid notesScroll = Rwidget_create(R_WIDGET_SCROLL_BOX);
     Rslot_set_fill(notesScroll, 1.0f);
     configureHiddenScroll(notesScroll);
@@ -99,7 +99,7 @@ void UpdateDialog::open(Rid window) {
     }, this);
     Rwidget_add_child(footerRow, m_downloadBtn);
 
-    m_installBtn = makeIconButton("zap", "Install & Relaunch");
+    m_installBtn = makeIconButton("play", "Install & Relaunch");
     Rbutton_set_style(m_installBtn, R_BUTTON_PRIMARY);
     Rbutton_set_clicked_callback(m_installBtn, [](Rid, void* ud) {
         auto* self = static_cast<UpdateDialog*>(ud);
