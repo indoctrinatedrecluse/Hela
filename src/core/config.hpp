@@ -11,7 +11,7 @@ struct HelaConfig {
     int windowHeight = 800;
     float fontSize = 16.0f;
     int tabWidth = 4;
-    bool vimMode = true;
+    bool vimMode = false;
     std::string theme = "helheim-dark";
 
     // [continuity] crash-safe notes journal (Continuity engine bridge)

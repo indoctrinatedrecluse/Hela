@@ -162,7 +162,7 @@ private:
     Rid m_window = R_INVALID_ID;
     Rid m_widget = R_INVALID_ID;
     bool m_focused = true;
-    bool m_vimMode = true;
+    bool m_vimMode = false;
     int m_tabWidth = 4;
     float m_fontSize = 16.0f;
     float m_defaultFontSize = 16.0f;

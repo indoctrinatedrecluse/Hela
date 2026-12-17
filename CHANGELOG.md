@@ -4,6 +4,9 @@ All notable changes to **Hela** will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-17
+- Fixed the editor gutter showing Vim-style *relative* line numbers — the clicked line read `0` and every other number was its distance from the cursor, rearranging on each click. Zep's Vim mode hard-codes relative lines with no toggle, so Hela now defaults to **Standard mode** (absolute 1-based gutter); Vim remains available via Editor -> Toggle Vim / Standard Mode or `[editor] vim_mode = true`, where relative numbers are genuine Vim behavior.
+
 ## [v0.2.1] - 2026-12-17
 - Fixed invalid Raven icon names that raised `Ricon_get: no icon is named ...` (`R_ERROR_INVALID_VALUE`) errors at startup and when opening the updater: replaced the nonexistent `plus`/`history`/`send` icons in the AI Chat and Antigravity panels with the shipped `add`/`clock`/`arrow-right`, and `refresh-cw`/`scroll-text`/`zap` in the Update dialog with `refresh`/`file`/`play`. Audited every `makeIcon`/`makeIconButton`/`makeSectionHeader`/`Ricon_get` call site against Raven's embedded icon set so no invalid name remains.
 

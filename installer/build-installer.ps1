@@ -18,7 +18,7 @@
     Skip PNG->BMP artwork conversion (the installer then falls back to stock art).
 #>
 param(
-    [string]$Version = "0.2.1",
+    [string]$Version = "0.2.2",
     [string]$IsccPath = "",
     [switch]$SkipImages
 )
@@ -28,7 +28,7 @@ $ErrorActionPreference = 'Stop'
 $InstallerDir = $PSScriptRoot
 $RepoRoot = Split-Path -Parent $InstallerDir
 $Version = $Version.TrimStart('v', 'V')
-if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "0.2.1" }
+if ([string]::IsNullOrWhiteSpace($Version)) { $Version = "0.2.2" }
 
 Write-Host "== Hela installer build (version $Version) ==" -ForegroundColor Cyan
 

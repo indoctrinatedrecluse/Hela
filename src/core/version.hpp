@@ -8,7 +8,7 @@ namespace hela {
 #define HELA_VERSION_STRING "0.0.0"
 #endif
 
-/// Semantic version of the running Hela build (e.g. "0.2.1").
+/// Semantic version of the running Hela build (e.g. "0.2.2").
 inline const char* appVersion() {
     return HELA_VERSION_STRING;
 }

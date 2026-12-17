@@ -277,7 +277,7 @@ ZepRavenBridge::ZepRavenBridge(Rid window, const HelaConfig& config)
         "- `Ctrl+Alt+Up/Down` add cursors, `Ctrl+/` toggle comment, `Ctrl+=/-/0` zoom\n"
         "- `Ctrl+`` toggles the Helheim ConPTY Terminal\n"
         "- `Help -> Pantheon...` opens the Nine Realms repository\n"
-        "- Vim mode is active by default (`i` insert, `Esc` Normal, `:q` exit)\n");
+        "- Standard editing by default; Editor -> Toggle Vim / Standard Mode (or `[editor] vim_mode`) enables Vim\n");
     if (welcome) {
         m_openBuffers.push_back(welcome);
         m_activeTab = 0;
