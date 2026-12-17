@@ -108,7 +108,7 @@ procedure InvokeShellVerb(const TargetPath, VerbMatch: string);
 var
   ShellApp, Folder, Item, Verbs: Variant;
   I: Integer;
-  RawName, CleanName: string;
+  RawName: string;
 begin
   if not FileExists(TargetPath) then
     Exit;
@@ -124,8 +124,10 @@ begin
     for I := 0 to Verbs.Count - 1 do
     begin
       RawName := Verbs.Item(I).Name;
-      CleanName := StringReplace(RawName, '&', '', [rfReplaceAll]);
-      if Pos(Uppercase(VerbMatch), Uppercase(CleanName)) > 0 then
+      // Verb labels may carry a leading '&' accelerator (e.g. "&Pin to Start");
+      // a case-insensitive substring match tolerates it without string rewriting
+      // (Inno's Pascal does not expose StringReplace).
+      if Pos(Uppercase(VerbMatch), Uppercase(RawName)) > 0 then
       begin
         Verbs.Item(I).DoIt;
         Break;
