@@ -98,7 +98,7 @@ Type: filesandordirs; Name: "{app}\.hela"
 procedure InitializeWizard();
 begin
   WizardForm.MainPanel.Color := $0A131E; // BGR: near-black midnight blue
-  WizardForm.MainPanel.Bevel.Visible := False;
+  WizardForm.MainPanel.BevelOuter := bvNone;
   WizardForm.Bevel.Visible := False;
 end;
 
